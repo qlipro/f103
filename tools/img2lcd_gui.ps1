@@ -22,7 +22,7 @@ $script:lowResW = 0
 
 # ---- 会话日志（文件 + 界面）----
 # 卡死时窗口可能不响应，但文件里的最后几行能告诉我们卡在哪一步
-$script:guiBuild = '2026-11-18q'
+$script:guiBuild = '2026-11-18r'
 # 工具自身所在目录：直接用 powershell -File 跑时有 $PSScriptRoot；
 # 被打包程序托管运行（PowerShell SDK runspace）时 $PSScriptRoot 可能为空，退回当前目录。
 $script:toolDir = if ($PSScriptRoot) { $PSScriptRoot } else { (Get-Location).Path }
@@ -1044,7 +1044,9 @@ function Grab-ScreenAndSend {
     # 连续抓屏内部会把 playing 置真（为了复用"停止"按钮），此时必须放行；
     # 手动点按钮时仍然禁止在播放中抓屏，避免和播放抢串口。
     if ($script:playing) { Log '抓屏: 播放中不能抓'; return }
-    $sb = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+    # 必须用物理分辨率算"全屏"默认值：DPI 不感知的进程里 Screen.Bounds 只有 1536x864,
+    # 直接拿它会只抓到物理屏左上角一块。
+    $sb = Get-ScreenRect
     $rx = 0; $ry = 0; $rw = $sb.Width; $rh = $sb.Height
     $txt = $txtRegion.Text.Trim()
     if ($txt) {
