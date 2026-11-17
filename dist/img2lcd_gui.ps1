@@ -22,7 +22,7 @@ $script:lowResW = 0
 
 # ---- 会话日志（文件 + 界面）----
 # 卡死时窗口可能不响应，但文件里的最后几行能告诉我们卡在哪一步
-$script:guiBuild = '2026-11-18p'
+$script:guiBuild = '2026-11-18q'
 # 工具自身所在目录：直接用 powershell -File 跑时有 $PSScriptRoot；
 # 被打包程序托管运行（PowerShell SDK runspace）时 $PSScriptRoot 可能为空，退回当前目录。
 $script:toolDir = if ($PSScriptRoot) { $PSScriptRoot } else { (Get-Location).Path }
@@ -903,7 +903,9 @@ function Grab-RegionAndSend {
     # 现按实测放宽到 14KB（2M），质量阶梯因此很少需要降质。
     # 单次抓屏允许 14KB（2M）；连续抓屏由调用方传 -MaxBytes 收紧到 8KB，
     # 保证速率不会顶到链路极限（8KB x 13fps 约 104 KB/s，远低于 150 KB/s 上限）。
-    $maxBytes = if ($MaxBytes -gt 0) { $MaxBytes } else { [int](14000 * $baudNow / 2000000) }
+    # 上限放宽到 20KB：RGB332 一帧最大就是 128*160=20480 B，所以 20KB 等于"不降质"。
+    # 依据：动图实测 16036 B/帧 在 2M 下正常播放，之前的 14KB 定得保守。
+    $maxBytes = if ($MaxBytes -gt 0) { $MaxBytes } else { [int](20000 * $baudNow / 2000000) }
 
     # 质量阶梯：先保画质，装不下再逐级加重量化，最后才降分辨率（缩到 64/48/32 宽再放大）。
     # 屏幕内容的色阶太多，RLE 压不动，单帧能到 17KB；而板子 2M 下大约只能收 7KB，
@@ -986,7 +988,7 @@ function Start-ContinuousCapture {
         while ($script:playing -and -not $form.IsDisposed) {
             $tFrame = Get-Date
             Grab-RegionAndSend -rx $rx -ry $ry -rw $rw -rh $rh -Quiet -AllowDuringPlay -NoLog `
-                -MaxBytes ([int](8000 * $baudRate / 2000000))   # 连续抓屏硬顶 8KB/帧
+                -MaxBytes ([int](10000 * $baudRate / 2000000))   # 连续抓屏硬顶 10KB/帧
             # 只抓+编码
             if (-not $script:frame) { break }
             try {
@@ -1575,7 +1577,7 @@ function Send-CurrentFrame {
                 throw ("打开串口失败: " + [F103Port]::LastError)
             }
             Log ("发送 {0} 字节 -> {1} @ {2}" -f $script:frame.Length, $portName, $baudRate)
-        $limitWarn = [int](14000 * $baudRate / 2000000)
+        $limitWarn = [int](20000 * $baudRate / 2000000)
         if ($script:frame.Length -gt $limitWarn) {
             Log ("警告: 帧 {0} B 超过安全上限约 {1} B，板子可能收不全" -f $script:frame.Length, $limitWarn)
         }
@@ -1597,7 +1599,7 @@ function Send-CurrentFrame {
             $sp = Open-Port $portName $baudRate
             $script:sp = $sp
             Log ("发送 {0} 字节 -> {1} @ {2}" -f $script:frame.Length, $portName, $baudRate)
-        $limitWarn = [int](14000 * $baudRate / 2000000)
+        $limitWarn = [int](20000 * $baudRate / 2000000)
         if ($script:frame.Length -gt $limitWarn) {
             Log ("警告: 帧 {0} B 超过安全上限约 {1} B，板子可能收不全" -f $script:frame.Length, $limitWarn)
         }
