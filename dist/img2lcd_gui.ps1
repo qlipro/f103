@@ -25,7 +25,7 @@ if ('LcdFrameEncoder' -as [type]) { [LcdFrameEncoder]::Dither = $false }
 
 # ---- 会话日志（文件 + 界面）----
 # 卡死时窗口可能不响应，但文件里的最后几行能告诉我们卡在哪一步
-$script:guiBuild = '2026-11-19j'
+$script:guiBuild = '2026-11-19k'
 # 工具自身所在目录：直接用 powershell -File 跑时有 $PSScriptRoot；
 # 被打包程序托管运行（PowerShell SDK runspace）时 $PSScriptRoot 可能为空，退回当前目录。
 $script:toolDir = if ($PSScriptRoot) { $PSScriptRoot } else { (Get-Location).Path }
@@ -448,18 +448,12 @@ $chkTop.Add_CheckedChanged({ $form.TopMost = $chkTop.Checked })
 $form.Controls.Add($chkTop)
 $form.TopMost = $true
 
-$btnExit = New-Object System.Windows.Forms.Button
-$btnExit.Text = '退出'
-$btnExit.Location = New-Object System.Drawing.Point(14, 494)
-$btnExit.Size = New-Object System.Drawing.Size(120, 32)
-$btnExit.Add_Click({ $form.Close() })
-$form.Controls.Add($btnExit)
 
 # ---- 色彩补偿（面板偏冷时用；量化成 RGB332 之前对 R/B 做增益）----
 $grpColor = New-Object System.Windows.Forms.GroupBox
 $grpColor.Text = '色彩补偿（面板偏冷时）'
-$grpColor.Location = New-Object System.Drawing.Point(14, 532)
-$grpColor.Size = New-Object System.Drawing.Size(266, 286)
+$grpColor.Location = New-Object System.Drawing.Point(14, 494)
+$grpColor.Size = New-Object System.Drawing.Size(266, 324)
 $form.Controls.Add($grpColor)
 
 $chkColor = New-Object System.Windows.Forms.CheckBox
@@ -483,11 +477,11 @@ $tbBright = New-Object System.Windows.Forms.TrackBar
 
 $lblRTitle = New-Object System.Windows.Forms.Label
 $lblRTitle.Text = 'R'
-$lblRTitle.Location = New-Object System.Drawing.Point(6, 42)
+$lblRTitle.Location = New-Object System.Drawing.Point(6, 36)
 $lblRTitle.Size = New-Object System.Drawing.Size(14, 18)
 $grpColor.Controls.Add($lblRTitle)
-$tbR.Location = New-Object System.Drawing.Point(22, 38)
-$tbR.Size = New-Object System.Drawing.Size(180, 26)
+$tbR.Location = New-Object System.Drawing.Point(22, 32)
+$tbR.Size = New-Object System.Drawing.Size(180, 22)
 $tbR.Minimum = 50
 $tbR.Maximum = 150
 $tbR.TickFrequency = 10
@@ -495,17 +489,17 @@ $tbR.Value = 108
 $grpColor.Controls.Add($tbR)
 $lblRVal = New-Object System.Windows.Forms.Label
 $lblRVal.Text = '1.08'
-$lblRVal.Location = New-Object System.Drawing.Point(206, 42)
+$lblRVal.Location = New-Object System.Drawing.Point(206, 36)
 $lblRVal.Size = New-Object System.Drawing.Size(50, 18)
 $grpColor.Controls.Add($lblRVal)
 
 $lblBTitle = New-Object System.Windows.Forms.Label
 $lblBTitle.Text = 'B'
-$lblBTitle.Location = New-Object System.Drawing.Point(6, 96)
+$lblBTitle.Location = New-Object System.Drawing.Point(6, 80)
 $lblBTitle.Size = New-Object System.Drawing.Size(14, 18)
 $grpColor.Controls.Add($lblBTitle)
-$tbB.Location = New-Object System.Drawing.Point(22, 92)
-$tbB.Size = New-Object System.Drawing.Size(180, 26)
+$tbB.Location = New-Object System.Drawing.Point(22, 76)
+$tbB.Size = New-Object System.Drawing.Size(180, 22)
 $tbB.Minimum = 50
 $tbB.Maximum = 150
 $tbB.TickFrequency = 10
@@ -513,17 +507,17 @@ $tbB.Value = 92
 $grpColor.Controls.Add($tbB)
 $lblBVal = New-Object System.Windows.Forms.Label
 $lblBVal.Text = '0.92'
-$lblBVal.Location = New-Object System.Drawing.Point(206, 96)
+$lblBVal.Location = New-Object System.Drawing.Point(206, 80)
 $lblBVal.Size = New-Object System.Drawing.Size(50, 18)
 $grpColor.Controls.Add($lblBVal)
 
 $lblGTitle = New-Object System.Windows.Forms.Label
 $lblGTitle.Text = 'gamma'
-$lblGTitle.Location = New-Object System.Drawing.Point(2, 152)
+$lblGTitle.Location = New-Object System.Drawing.Point(2, 124)
 $lblGTitle.Size = New-Object System.Drawing.Size(44, 18)
 $grpColor.Controls.Add($lblGTitle)
-$tbG.Location = New-Object System.Drawing.Point(46, 148)
-$tbG.Size = New-Object System.Drawing.Size(156, 26)
+$tbG.Location = New-Object System.Drawing.Point(46, 120)
+$tbG.Size = New-Object System.Drawing.Size(156, 22)
 $tbG.Minimum = 50
 $tbG.Maximum = 250
 $tbG.TickFrequency = 25
@@ -531,17 +525,17 @@ $tbG.Value = 100
 $grpColor.Controls.Add($tbG)
 $lblGVal = New-Object System.Windows.Forms.Label
 $lblGVal.Text = '1.00'
-$lblGVal.Location = New-Object System.Drawing.Point(206, 152)
+$lblGVal.Location = New-Object System.Drawing.Point(206, 124)
 $lblGVal.Size = New-Object System.Drawing.Size(50, 18)
 $grpColor.Controls.Add($lblGVal)
 
 $lblBrTitle = New-Object System.Windows.Forms.Label
 $lblBrTitle.Text = '亮度'
-$lblBrTitle.Location = New-Object System.Drawing.Point(2, 208)
+$lblBrTitle.Location = New-Object System.Drawing.Point(2, 168)
 $lblBrTitle.Size = New-Object System.Drawing.Size(40, 18)
 $grpColor.Controls.Add($lblBrTitle)
-$tbBright.Location = New-Object System.Drawing.Point(46, 204)
-$tbBright.Size = New-Object System.Drawing.Size(156, 26)
+$tbBright.Location = New-Object System.Drawing.Point(46, 164)
+$tbBright.Size = New-Object System.Drawing.Size(156, 22)
 $tbBright.Minimum = -64
 $tbBright.Maximum = 64
 $tbBright.TickFrequency = 16
@@ -549,7 +543,7 @@ $tbBright.Value = 0
 $grpColor.Controls.Add($tbBright)
 $lblBrVal = New-Object System.Windows.Forms.Label
 $lblBrVal.Text = '0'
-$lblBrVal.Location = New-Object System.Drawing.Point(206, 208)
+$lblBrVal.Location = New-Object System.Drawing.Point(206, 168)
 $lblBrVal.Size = New-Object System.Drawing.Size(50, 18)
 $grpColor.Controls.Add($lblBrVal)
 
@@ -563,21 +557,21 @@ $tbBright.Add_Scroll({ $lblBrVal.Text = [string]$tbBright.Value; if (-not $scrip
 # 画质 / 帧率 开关（蓝色是显示质量，不属于色彩补偿，但放这里最省地方）
 $chkDither = New-Object System.Windows.Forms.CheckBox
 $chkDither.Text = '抖动(提画质)'
-$chkDither.Location = New-Object System.Drawing.Point(6, 240)
+$chkDither.Location = New-Object System.Drawing.Point(6, 206)
 $chkDither.Size = New-Object System.Drawing.Size(124, 20)
 $chkDither.Checked = $false
 $grpColor.Controls.Add($chkDither)
 
 $chkHalfRes = New-Object System.Windows.Forms.CheckBox
 $chkHalfRes.Text = '限制帧大小(降质提帧)'
-$chkHalfRes.Location = New-Object System.Drawing.Point(132, 240)
+$chkHalfRes.Location = New-Object System.Drawing.Point(132, 206)
 $chkHalfRes.Size = New-Object System.Drawing.Size(132, 20)
 $chkHalfRes.Checked = $false
 $grpColor.Controls.Add($chkHalfRes)
 
 $chkTrueColor = New-Object System.Windows.Forms.CheckBox
 $chkTrueColor.Text = '真彩色 RGB565（帧大 2~3 倍，动图会很慢）'
-$chkTrueColor.Location = New-Object System.Drawing.Point(6, 262)
+$chkTrueColor.Location = New-Object System.Drawing.Point(6, 230)
 $chkTrueColor.Size = New-Object System.Drawing.Size(254, 20)
 $chkTrueColor.Checked = $false
 $grpColor.Controls.Add($chkTrueColor)
