@@ -22,7 +22,7 @@ $script:lowResW = 0
 
 # ---- 会话日志（文件 + 界面）----
 # 卡死时窗口可能不响应，但文件里的最后几行能告诉我们卡在哪一步
-$script:guiBuild = '2026-11-18r'
+$script:guiBuild = '2026-11-18s'
 # 工具自身所在目录：直接用 powershell -File 跑时有 $PSScriptRoot；
 # 被打包程序托管运行（PowerShell SDK runspace）时 $PSScriptRoot 可能为空，退回当前目录。
 $script:toolDir = if ($PSScriptRoot) { $PSScriptRoot } else { (Get-Location).Path }
@@ -332,7 +332,7 @@ function New-PreviewBitmap {
 
 $form = New-Object System.Windows.Forms.Form
 $form.Text = 'LCD 图片/动图转换发送  (128x160 RGB565)'
-$form.ClientSize = New-Object System.Drawing.Size(660, 760)
+$form.ClientSize = New-Object System.Drawing.Size(660, 782)
 # 布局按 96 DPI 设计；进程是 DPI 感知的，必须让 WinForms 按比例缩放整个布局，
 # 否则在 125% 屏幕上控件按原始像素渲染 -> 文字塞不下（"启用"被截成"后"）。
 
@@ -495,7 +495,7 @@ $txtBright.Add_Leave({ if (-not $script:playing -and $script:srcImg) { Show-Fram
 $grpShot = New-Object System.Windows.Forms.GroupBox
 $grpShot.Text = '屏幕抓取'
 $grpShot.Location = New-Object System.Drawing.Point(14, 654)
-$grpShot.Size = New-Object System.Drawing.Size(266, 90)
+$grpShot.Size = New-Object System.Drawing.Size(266, 112)
 $form.Controls.Add($grpShot)
 
 $lblRegion = New-Object System.Windows.Forms.Label
@@ -537,6 +537,14 @@ $chkCont.Text = '连续抓屏（按帧间隔循环，停止按钮结束）'
 $chkCont.Location = New-Object System.Drawing.Point(6, 70)
 $chkCont.Size = New-Object System.Drawing.Size(254, 18)
 $grpShot.Controls.Add($chkCont)
+
+# 抓屏时把本窗口藏起来，避免把自己拍进去
+$chkHideMe = New-Object System.Windows.Forms.CheckBox
+$chkHideMe.Text = '抓屏时隐藏本窗口'
+$chkHideMe.Location = New-Object System.Drawing.Point(6, 90)
+$chkHideMe.Size = New-Object System.Drawing.Size(254, 18)
+$chkHideMe.Checked = $true
+$grpShot.Controls.Add($chkHideMe)
 $chkLegacy.Add_CheckedChanged({
     $script:useLegacySend = [bool]$chkLegacy.Checked
     Log ("发送方式: " + $(if ($script:useLegacySend) { '旧（UI 线程分块）' } else { 'C# 后台线程' }))
@@ -855,6 +863,15 @@ function Grab-RegionAndSend {
     # 手动点按钮时仍然禁止在播放中抓屏，避免和播放抢串口。
     if ($script:playing -and -not $AllowDuringPlay) { Log '抓屏: 播放中不能抓'; return }
 
+    # 抓屏时把本窗口藏起来（否则会把自己拍进画面）；连续抓屏模式由外层统一处理
+    $hidSelf = $false
+    if (-not $AllowDuringPlay -and $chkHideMe.Checked -and $form.Visible) {
+        $form.Hide()
+        $hidSelf = $true
+        Start-Sleep -Milliseconds 120
+        [System.Windows.Forms.Application]::DoEvents()
+    }
+
     # 抓屏要物理像素：临时把当前线程切 DPI 感知，抓完立刻恢复
     $hctx = if ('F103Dpi' -as [type]) { [F103Dpi]::PushAware() } else { [IntPtr]::Zero }
     try {
@@ -881,6 +898,7 @@ function Grab-RegionAndSend {
         }
     } finally {
         if ('F103Dpi' -as [type] -and $hctx -ne [IntPtr]::Zero) { [F103Dpi]::PopAware($hctx) }
+        if ($hidSelf -and -not $form.IsDisposed) { $form.Show(); $form.Activate() }
     }
 
 
@@ -981,6 +999,13 @@ function Start-ContinuousCapture {
     $tStart = Get-Date
     $tLog = Get-Date
     try {
+        # 连续抓屏期间最小化本窗口：最小化的窗口不会被截进画面，
+        # 任务栏还留着按钮，随时能点回来按"停止"
+        if ($chkHideMe.Checked -and $form.WindowState -ne 'Minimized') {
+            $form.WindowState = 'Minimized'
+            Start-Sleep -Milliseconds 150
+            [System.Windows.Forms.Application]::DoEvents()
+        }
         $sp = Open-Port $portName $baudRate
         $script:sp = $sp
         Log ("连续抓屏开始: ({0},{1}) {2}x{3} -> {4} @ {5}, 间隔 {6} ms" -f $rx, $ry, $rw, $rh, $portName, $baudRate, $gap)
@@ -1034,6 +1059,7 @@ function Start-ContinuousCapture {
         $script:sp = $null
         $script:playing = $false
         try {
+            if (-not $form.IsDisposed -and $form.WindowState -eq 'Minimized') { $form.WindowState = 'Normal' }
             if (-not $form.IsDisposed) { $btnStop.Enabled = $false; $btnPlay.Enabled = $true }
             Set-Busy $false
         } catch { }

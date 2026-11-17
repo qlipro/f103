@@ -385,3 +385,79 @@ public class F103BufferedForm : System.Windows.Forms.Form
         this.UpdateStyles();
     }
 }
+
+// ---------------------------------------------------------------------------
+// WinCap - capture a specific window by handle, even when it is occluded.
+// PrintWindow(PW_RENDERFULLCONTENT) asks the target window to render itself
+// into a bitmap, so z-order / minimised state does not matter (Win8.1+).
+// Some DirectX / hardware accelerated windows may still render black.
+// ---------------------------------------------------------------------------
+public static class WinCap
+{
+    private delegate bool EnumProc(IntPtr hwnd, IntPtr lParam);
+
+    [DllImport("user32.dll")] private static extern bool EnumWindows(EnumProc cb, IntPtr lParam);
+    [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr hwnd);
+    [DllImport("user32.dll")] private static extern bool IsIconic(IntPtr hwnd);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetWindowTextW(IntPtr hwnd, System.Text.StringBuilder s, int n);
+    [DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr hwnd, out RECT r);
+    [DllImport("user32.dll")] private static extern bool PrintWindow(IntPtr hwnd, IntPtr hdc, uint flags);
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct RECT { public int Left; public int Top; public int Right; public int Bottom; }
+
+    // Returns lines of: hwnd \t WxH \t title
+    public static string ListWindows()
+    {
+        System.Text.StringBuilder sb = new System.Text.StringBuilder();
+        EnumProc cb = delegate(IntPtr h, IntPtr l)
+        {
+            if (!IsWindowVisible(h)) { return true; }
+            System.Text.StringBuilder t = new System.Text.StringBuilder(300);
+            GetWindowTextW(h, t, 300);
+            string title = t.ToString();
+            if (title.Length == 0) { return true; }
+            RECT r;
+            if (!GetWindowRect(h, out r)) { return true; }
+            int w = r.Right - r.Left, hh = r.Bottom - r.Top;
+            if (w < 60 || hh < 60) { return true; }
+            sb.Append(h.ToInt64()).Append('\t').Append(w).Append('x').Append(hh)
+              .Append('\t').Append(title).Append('\n');
+            return true;
+        };
+        EnumWindows(cb, IntPtr.Zero);
+        return sb.ToString();
+    }
+
+    public static System.Drawing.Bitmap CaptureWindow(long hwndVal)
+    {
+        IntPtr h = new IntPtr(hwndVal);
+        RECT r;
+        if (!GetWindowRect(h, out r)) { return null; }
+        int w = r.Right - r.Left, hh = r.Bottom - r.Top;
+        if (w <= 0 || hh <= 0 || w > 8000 || hh > 8000) { return null; }
+        System.Drawing.Bitmap bmp = new System.Drawing.Bitmap(w, hh, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+        try
+        {
+            using (System.Drawing.Graphics g = System.Drawing.Graphics.FromImage(bmp))
+            {
+                IntPtr hdc = g.GetHdc();
+                bool ok;
+                try { ok = PrintWindow(h, hdc, 2u); }
+                finally { g.ReleaseHdc(hdc); }
+                if (!ok) { bmp.Dispose(); return null; }
+            }
+            return bmp;
+        }
+        catch { try { bmp.Dispose(); } catch { } return null; }
+    }
+
+    public static string WindowTitle(long hwndVal)
+    {
+        System.Text.StringBuilder t = new System.Text.StringBuilder(300);
+        GetWindowTextW(new IntPtr(hwndVal), t, 300);
+        return t.ToString();
+    }
+
+    public static bool IsMinimized(long hwndVal) { return IsIconic(new IntPtr(hwndVal)); }
+}
