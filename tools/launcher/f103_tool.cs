@@ -429,6 +429,45 @@ public static class WinCap
         return sb.ToString();
     }
 
+
+    // ---- ??2????????PrintWindow ??????????? ----
+    [DllImport("user32.dll")] private static extern bool SetWindowPos(IntPtr h, IntPtr after,
+        int x, int y, int cx, int cy, uint flags);
+    [DllImport("user32.dll")] private static extern int GetWindowLong(IntPtr h, int index);
+
+    private const int GWL_EXSTYLE = -20;
+    private const int WS_EX_TOPMOST = 0x00000008;
+    private const uint SWP_NOSIZE = 0x0001;
+    private const uint SWP_NOMOVE = 0x0002;
+    private const uint SWP_NOACTIVATE = 0x0010;
+    private static readonly IntPtr HWND_TOPMOST = new IntPtr(-1);
+    private static readonly IntPtr HWND_NOTOPMOST = new IntPtr(-2);
+
+    public static bool IsTopMost(long hwndVal)
+    {
+        return (GetWindowLong(new IntPtr(hwndVal), GWL_EXSTYLE) & WS_EX_TOPMOST) != 0;
+    }
+
+    public static bool BringToFront(long hwndVal)
+    {
+        return SetWindowPos(new IntPtr(hwndVal), HWND_TOPMOST, 0, 0, 0, 0,
+                            SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE);
+    }
+
+    public static void RestoreZOrder(long hwndVal, bool wasTopMost)
+    {
+        if (wasTopMost) { return; }
+        SetWindowPos(new IntPtr(hwndVal), HWND_NOTOPMOST, 0, 0, 0, 0,
+                     SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE);
+    }
+
+    // ?? [x, y, w, h]
+    public static int[] GetWindowRectArray(long hwndVal)
+    {
+        RECT r;
+        if (!GetWindowRect(new IntPtr(hwndVal), out r)) { return null; }
+        return new int[] { r.Left, r.Top, r.Right - r.Left, r.Bottom - r.Top };
+    }
     public static System.Drawing.Bitmap CaptureWindow(long hwndVal)
     {
         IntPtr h = new IntPtr(hwndVal);

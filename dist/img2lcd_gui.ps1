@@ -22,7 +22,7 @@ $script:lowResW = 0
 
 # ---- 会话日志（文件 + 界面）----
 # 卡死时窗口可能不响应，但文件里的最后几行能告诉我们卡在哪一步
-$script:guiBuild = '2026-11-18u'
+$script:guiBuild = '2026-11-18v'
 # 工具自身所在目录：直接用 powershell -File 跑时有 $PSScriptRoot；
 # 被打包程序托管运行（PowerShell SDK runspace）时 $PSScriptRoot 可能为空，退回当前目录。
 $script:toolDir = if ($PSScriptRoot) { $PSScriptRoot } else { (Get-Location).Path }
@@ -891,26 +891,41 @@ function Grab-RegionAndSend {
         }
         $hidSelf = $true   # 不管是不是这里隐藏的，抓完都由这里恢复
     }
-    # 跟随窗口模式：PrintWindow 直接把目标窗口渲染到位图，和是否被遮挡无关
-    $followBmp = $null
-    if ($chkFollow.Checked -and $script:followHwnd -gt 0 -and ('WinCap' -as [type])) {
-        $followBmp = [WinCap]::CaptureWindow($script:followHwnd)
-        if ($followBmp) {
-            if (-not $NoLog) { Log ('跟随窗口: {0}  {1}x{2}' -f $script:followTitle, $followBmp.Width, $followBmp.Height) }
-        } else {
-            Log '跟随窗口抓取失败（GPU 加速窗口不支持），改抓屏幕区域'
-        }
-    }
-
     $hctx = if ('F103Dpi' -as [type]) { [F103Dpi]::PushAware() } else { [IntPtr]::Zero }
     try {
         $sb = if ('F103Dpi' -as [type]) { New-Object System.Drawing.Rectangle(0, 0, [F103Dpi]::ScreenW, [F103Dpi]::ScreenH) } else { [System.Windows.Forms.Screen]::PrimaryScreen.Bounds }
-        if ($rw -le 0 -or $rh -le 0) { Log '抓屏: 区域无效'; return }
-        if ($rx -lt 0) { $rx = 0 }
-        if ($ry -lt 0) { $ry = 0 }
-        if ($rx + $rw -gt $sb.Width) { $rw = $sb.Width - $rx }
-        if ($ry + $rh -gt $sb.Height) { $rh = $sb.Height - $ry }
-        if ($rw -le 0 -or $rh -le 0) { Log '抓屏: 区域超出屏幕'; return }
+
+        # 方案2：把目标窗口临时置顶 -> 按它的矩形抓屏 -> 恢复原层级
+        # （PrintWindow 在本机全黑，这是可靠替代；代价是抓的瞬间目标窗口会闪到最上层）
+        $followBmp = $null
+        if ($chkFollow.Checked -and $script:followHwnd -gt 0 -and ('WinCap' -as [type])) {
+            $wr = [WinCap]::GetWindowRectArray($script:followHwnd)
+            if ($wr -and $wr[2] -gt 8 -and $wr[3] -gt 8) {
+                $wasTop = [WinCap]::IsTopMost($script:followHwnd)
+                [void][WinCap]::BringToFront($script:followHwnd)
+                Start-Sleep -Milliseconds 220
+                [System.Windows.Forms.Application]::DoEvents()
+                try {
+                    $followBmp = New-Object System.Drawing.Bitmap($wr[2], $wr[3], [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
+                    $gf = [System.Drawing.Graphics]::FromImage($followBmp)
+                    $gf.CopyFromScreen($wr[0], $wr[1], 0, 0, (New-Object System.Drawing.Size($wr[2], $wr[3])))
+                    $gf.Dispose()
+                } finally {
+                    [WinCap]::RestoreZOrder($script:followHwnd, $wasTop)
+                }
+                if (-not $NoLog) { Log ('跟随窗口(置顶抓屏): {0}  {1}x{2}' -f $script:followTitle, $wr[2], $wr[3]) }
+            } else {
+                Log '跟随窗口: 窗口矩形无效，改抓屏幕区域'
+            }
+        }
+        if (-not $followBmp) {
+            if ($rw -le 0 -or $rh -le 0) { Log '抓屏: 区域无效'; return }
+            if ($rx -lt 0) { $rx = 0 }
+            if ($ry -lt 0) { $ry = 0 }
+            if ($rx + $rw -gt $sb.Width) { $rw = $sb.Width - $rx }
+            if ($ry + $rh -gt $sb.Height) { $rh = $sb.Height - $ry }
+            if ($rw -le 0 -or $rh -le 0) { Log '抓屏: 区域超出屏幕'; return }
+        }
     
         $bmp = $followBmp
         if (-not $bmp) {
