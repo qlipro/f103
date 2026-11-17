@@ -22,7 +22,7 @@ $script:lowResW = 0
 
 # ---- 会话日志（文件 + 界面）----
 # 卡死时窗口可能不响应，但文件里的最后几行能告诉我们卡在哪一步
-$script:guiBuild = '2026-11-18y'
+$script:guiBuild = '2026-11-18x'
 # 工具自身所在目录：直接用 powershell -File 跑时有 $PSScriptRoot；
 # 被打包程序托管运行（PowerShell SDK runspace）时 $PSScriptRoot 可能为空，退回当前目录。
 $script:toolDir = if ($PSScriptRoot) { $PSScriptRoot } else { (Get-Location).Path }
@@ -386,8 +386,14 @@ $lblTip.Location = New-Object System.Drawing.Point(14, 428)
 $lblTip.Size = New-Object System.Drawing.Size(270, 46)
 $form.Controls.Add($lblTip)
 
-# 不再提供"窗口置顶"（窗口置顶会挡住跟随窗口的置顶抓屏，而且实际用处不大）
-$form.TopMost = $false
+$chkTop = New-Object System.Windows.Forms.CheckBox
+$chkTop.Text = '窗口置顶'
+$chkTop.Location = New-Object System.Drawing.Point(14, 478)
+$chkTop.Size = New-Object System.Drawing.Size(120, 24)
+$chkTop.Checked = $true
+$chkTop.Add_CheckedChanged({ $form.TopMost = $chkTop.Checked })
+$form.Controls.Add($chkTop)
+$form.TopMost = $true
 
 $btnExit = New-Object System.Windows.Forms.Button
 $btnExit.Text = '退出'
