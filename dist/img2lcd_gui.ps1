@@ -16,11 +16,13 @@ $script:hasSender = [bool]('F103Port' -as [type])
 $script:useLegacySend = $true
 # 抓屏时额外的色阶量化（0=不量化；抓屏用 4 级可再省 20~40% 字节）
 $script:frameLevels = 0
+# 抓屏降分辨率放大：>0 表示先缩到 lowResW 宽、再用最近邻放大回 128x160
+$script:lowResW = 0
 [System.Windows.Forms.Application]::EnableVisualStyles()
 
 # ---- 会话日志（文件 + 界面）----
 # 卡死时窗口可能不响应，但文件里的最后几行能告诉我们卡在哪一步
-$script:guiBuild = '2026-11-17v'
+$script:guiBuild = '2026-11-17w'
 # 工具自身所在目录：直接用 powershell -File 跑时有 $PSScriptRoot；
 # 被打包程序托管运行（PowerShell SDK runspace）时 $PSScriptRoot 可能为空，退回当前目录。
 $script:toolDir = if ($PSScriptRoot) { $PSScriptRoot } else { (Get-Location).Path }
@@ -762,29 +764,40 @@ function Grab-RegionAndSend {
     # 这里按波特率估一个安全上限，超了就一级级加重量化，直到能收下。
     $baudNow = Get-BaudRate
     $maxBytes = [int](7000 * $baudNow / 2000000)   # 2M 约 7KB，1.5M 约 5.2KB
+
+    # 质量阶梯：先保画质，装不下再逐级加重量化，最后才降分辨率（缩到 64/48/32 宽再放大）。
+    # 屏幕内容的色阶太多，RLE 压不动，单帧能到 17KB；而板子 2M 下大约只能收 7KB，
+    # 收不下就会丢字节 -> 帧填不满 -> 屏不动，还得重进 display> 才能恢复。
+    $ladder = @(
+        @(128, 0), @(128, 4), @(128, 3), @(128, 2),
+        @(96, 2), @(64, 2), @(48, 2), @(32, 1)
+    )
     $usedLevels = 0
-    $script:frameLevels = 0
+    $usedRes = 128
     try {
-        Show-FrameAt 0
-        foreach ($lv in 4, 3, 2) {
-            if ($script:frame.Length -le $maxBytes) { break }
-            $script:frameLevels = $lv
+        foreach ($step in $ladder) {
+            $script:lowResW = $step[0]
+            $script:frameLevels = $step[1]
             Show-FrameAt 0
-            $usedLevels = $lv
+            $usedRes = $step[0]
+            $usedLevels = $step[1]
+            if ($script:frame.Length -le $maxBytes) { break }
         }
     } finally {
         $script:frameLevels = 0
+        $script:lowResW = 0
     }
-    Log ("抓屏完成: 编码后 {0} 字节（量化 {1} 级，上限约 {2} B）" -f $script:frame.Length, $usedLevels, $maxBytes)
+    $resNote = if ($usedRes -lt 128) { ('{0} 宽+放大' -f $usedRes) } else { '原分辨率' }
+    Log ("抓屏完成: 编码后 {0} 字节（{1}，量化 {2} 级，上限约 {3} B）" -f $script:frame.Length, $resNote, $usedLevels, $maxBytes)
+
     if ($script:frame.Length -gt $maxBytes * 1.4) {
-        Log ("放弃发送: {0} B 远超安全上限 {1} B，发了也收不全，还会把板子卡住（需重进 display> 才能恢复）" -f $script:frame.Length, $maxBytes)
-        Log '建议: 框选更小的区域（只框你要显示的部分），或先把波特率降一档'
+        Log ("放弃发送: {0} B 远超安全上限 {1} B，发了也收不全，还会把板子卡住（需重进 display> 恢复）" -f $script:frame.Length, $maxBytes)
+        Log '建议: 框选更小的区域，或把波特率降一档再试'
         return
     }
     if ($script:frame.Length -gt $maxBytes) {
         Log '警告: 这一帧偏大，板子可能收不全（屏不动/花屏）'
     }
-
     Send-CurrentFrame
 }
 
@@ -914,6 +927,26 @@ function Show-FrameAt {
     $pic.Image = $null
 
     $script:convBmp = New-ConvertedBitmap -img $script:srcImg -fit $fit
+    if ($script:lowResW -gt 0 -and $script:lowResW -lt $W) {
+        # 降分辨率再最近邻放大：画面变"块状"，但相邻像素重复 -> RLE 更省字节
+        $sw = $script:lowResW
+        $sh = [int]($sw * $H / $W)
+        if ($sh -lt 1) { $sh = 1 }
+        $small = New-Object System.Drawing.Bitmap($sw, $sh, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
+        $gs = [System.Drawing.Graphics]::FromImage($small)
+        $gs.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+        $gs.DrawImage($script:convBmp, (New-Object System.Drawing.Rectangle(0, 0, $sw, $sh)))
+        $gs.Dispose()
+        $big = New-Object System.Drawing.Bitmap($W, $H, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
+        $gb = [System.Drawing.Graphics]::FromImage($big)
+        $gb.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::NearestNeighbor
+        $gb.PixelOffsetMode = [System.Drawing.Drawing2D.PixelOffsetMode]::Half
+        $gb.DrawImage($small, (New-Object System.Drawing.Rectangle(0, 0, $W, $H)))
+        $gb.Dispose()
+        $small.Dispose()
+        $script:convBmp.Dispose()
+        $script:convBmp = $big
+    }
     $gains          = Get-ColorGain
     $script:frame   = Get-FrameBytes -bmp $script:convBmp -compress $chkCompress.Checked -levels $script:frameLevels `
                                     -rGain $gains[0] -bGain $gains[1]
