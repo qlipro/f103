@@ -23,7 +23,7 @@ $script:lowResW = 0
 
 # ---- 会话日志（文件 + 界面）----
 # 卡死时窗口可能不响应，但文件里的最后几行能告诉我们卡在哪一步
-$script:guiBuild = '2026-11-19c'
+$script:guiBuild = '2026-11-19d'
 # 工具自身所在目录：直接用 powershell -File 跑时有 $PSScriptRoot；
 # 被打包程序托管运行（PowerShell SDK runspace）时 $PSScriptRoot 可能为空，退回当前目录。
 $script:toolDir = if ($PSScriptRoot) { $PSScriptRoot } else { (Get-Location).Path }
@@ -1015,6 +1015,11 @@ function Start-ContinuousCapture {
     param([int]$rx, [int]$ry, [int]$rw, [int]$rh)
 
     if (-not $cmbPort.SelectedItem) { Log '提示: 请选择串口'; return }
+    # 单帧发送：把帧头版本 '2' 改成 '3'（v3 = 静态图），板子收到后会一直显示这一帧，
+    # 不参与"空闲 N 秒恢复黑屏"的超时。动图播放仍用 '2'，超时照常生效。
+    if ($script:frame -and $script:frame.Length -ge 4 -and [char]$script:frame[2] -eq '2') {
+        $script:frame[2] = [byte][char]'3'
+    }
     $portName = [string]$cmbPort.SelectedItem
     $baudRate = Get-BaudRate
     $gap = 0; [void][int]::TryParse($txtGap.Text, [ref]$gap)

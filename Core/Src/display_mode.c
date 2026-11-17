@@ -53,6 +53,8 @@ volatile uint8_t display_mode_request = 0;
 #define DISP_HDR_LEN   8
 #define DISP_CHUNK     256
 #define DISP_RX_BUF    1536
+/* 空闲多久没数据就恢复默认画面（黑屏+提示）。收到 v3 单帧图时不生效 */
+#define DISP_IDLE_MS   5000u
 #define DISP_OUT_BUF   512
 
 /* 展示模式波特率。默认 2M（2026-11-17 实测通过：n/f/o/v 全 0，板子跟得上）。
@@ -113,6 +115,7 @@ static uint8_t  streaming   = 0;
 static uint8_t  at_default  = 1;   /* 当前屏幕是否就是默认提示画面（避免重复清屏闪一下） */
 static uint32_t last_frame_ms = 0;       /* 半帧超时用：最后一次收到字节的时刻 */
 static uint32_t last_rx_ms    = 0;       /* 空闲返回用：最后一次收到串口字节的时刻 */
+static uint8_t  hold_forever = 0;    /* 收到 v3 单帧后置 1：豁免空闲恢复，一直显示 */
 static uint8_t  hdr[DISP_HDR_LEN];
 static uint8_t  hdr_len     = 0;
 static uint16_t img_w       = 0;
@@ -547,7 +550,7 @@ static uint8_t hdr_feed(uint8_t b)
     }
 
     if (hdr_len == 3) {
-        if ((hdr[2] == '1' && b == 'M') || (hdr[2] == '2' && b <= 1)) {
+        if ((hdr[2] == '1' && b == 'M') || (hdr[2] == '2' && b <= 1) || (hdr[2] == '3' && b <= 1)) {
             hdr[hdr_len++] = b;
         } else if (b == 'L') {
             hdr[0] = 'L';
@@ -590,6 +593,7 @@ void Display_Enter(void)
     out_r = 0;
     last_frame_ms = 0;
     last_rx_ms = HAL_GetTick();      /* 进入即默认状态：从这一刻开始算空闲时间 */
+    hold_forever = 0;
     at_default = 1;
 #if DISP_BAND_ROWS > 0
     band_fill = 0;
@@ -729,7 +733,7 @@ void Display_Poll(void)
      * 进入时 last_rx_ms 已置为当前时刻；若一直没数据，屏幕本来就是默认画面
      * （at_default=1），不重复清屏。返回后 last_rx_ms=0、at_default=1，
      * 等下一个字节重新计时。 */
-    if (!at_default && last_rx_ms != 0 && (HAL_GetTick() - last_rx_ms) > 300000u) {
+    if (!hold_forever && !at_default && last_rx_ms != 0 && (HAL_GetTick() - last_rx_ms) > DISP_IDLE_MS) {
         uint32_t guard = 0;
 
         streaming = 0;
@@ -787,6 +791,8 @@ void Display_Poll(void)
                     left_bytes = (uint32_t)img_w * img_h * 2u;
                 } else {
                     frame_mode = (hdr[3] == 0) ? FM_RAW332 : FM_RLE332;
+                    /* v3 = 单帧静态图：板子一直显示这一帧，不参与空闲恢复 */
+                    hold_forever = (hdr[2] == '3') ? 1 : 0;
                     total_px = (uint32_t)img_w * img_h;
                     done_px = 0;
                     rle_state = 0;
