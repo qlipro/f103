@@ -22,7 +22,7 @@ $script:lowResW = 0
 
 # ---- 会话日志（文件 + 界面）----
 # 卡死时窗口可能不响应，但文件里的最后几行能告诉我们卡在哪一步
-$script:guiBuild = '2026-11-18v'
+$script:guiBuild = '2026-11-18w'
 # 工具自身所在目录：直接用 powershell -File 跑时有 $PSScriptRoot；
 # 被打包程序托管运行（PowerShell SDK runspace）时 $PSScriptRoot 可能为空，退回当前目录。
 $script:toolDir = if ($PSScriptRoot) { $PSScriptRoot } else { (Get-Location).Path }
@@ -559,6 +559,11 @@ $chkFollow.Location = New-Object System.Drawing.Point(92, 114)
 $chkFollow.Size = New-Object System.Drawing.Size(168, 18)
 $grpShot.Controls.Add($chkFollow)
 
+# 勾上"跟随"但还没选窗口时，直接弹出选择框（避免勾了却没生效）
+$chkFollow.Add_CheckedChanged({
+    if ($chkFollow.Checked -and -not ($script:followHwnd -gt 0)) { Select-TargetWindow }
+})
+
 $script:followHwnd = 0
 $script:followTitle = '' 
 $chkLegacy.Add_CheckedChanged({
@@ -898,6 +903,12 @@ function Grab-RegionAndSend {
         # 方案2：把目标窗口临时置顶 -> 按它的矩形抓屏 -> 恢复原层级
         # （PrintWindow 在本机全黑，这是可靠替代；代价是抓的瞬间目标窗口会闪到最上层）
         $followBmp = $null
+        if ($chkFollow.Checked -and -not ($script:followHwnd -gt 0)) {
+            Log '跟随已勾选但还没有选窗口：请点"选窗口…"'
+        }
+        if ($chkFollow.Checked -and $script:followHwnd -gt 0 -and -not ('WinCap' -as [type])) {
+            Log '跟随需要打包版（WinCap 不可用），已改抓屏幕区域'
+        }
         if ($chkFollow.Checked -and $script:followHwnd -gt 0 -and ('WinCap' -as [type])) {
             $wr = [WinCap]::GetWindowRectArray($script:followHwnd)
             if ($wr -and $wr[2] -gt 8 -and $wr[3] -gt 8) {
