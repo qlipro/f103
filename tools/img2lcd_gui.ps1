@@ -12,8 +12,11 @@ Add-Type -AssemblyName System.Drawing
 
 # ---- 会话日志（文件 + 界面）----
 # 卡死时窗口可能不响应，但文件里的最后几行能告诉我们卡在哪一步
-$script:guiBuild = '2026-11-17l'
-$script:logFile  = Join-Path $PSScriptRoot 'img2lcd_gui.log'
+$script:guiBuild = '2026-11-17m'
+# 工具自身所在目录：直接用 powershell -File 跑时有 $PSScriptRoot；
+# 被打包程序托管运行（PowerShell SDK runspace）时 $PSScriptRoot 可能为空，退回当前目录。
+$script:toolDir = if ($PSScriptRoot) { $PSScriptRoot } else { (Get-Location).Path }
+$script:logFile  = Join-Path $script:toolDir 'img2lcd_gui.log'
 try {
     if ((Test-Path -LiteralPath $script:logFile) -and
         ((Get-Item -LiteralPath $script:logFile).Length -gt 512KB)) {
@@ -453,7 +456,7 @@ $grpPort.Controls.Add($lblBaud)
 # 档位表必须和固件 display_mode.c 里的 disp_baud_table[] 顺序一致：
 #   idx 0=921600  1=1152000  2=1500000  3=2000000
 $script:baudTable   = @(921600, 1152000, 1500000, 2000000)
-$script:boardBaudFile = Join-Path $PSScriptRoot 'board_baud.txt'
+$script:boardBaudFile = Join-Path $script:toolDir 'board_baud.txt'
 $script:boardBaud   = 2000000      # 固件默认档；下面用文件记忆上次的值
 try {
     if (Test-Path -LiteralPath $script:boardBaudFile) {
@@ -939,45 +942,25 @@ function Open-Port {
     # 所以 1s 足够宽松，又能保证驱动真卡住时窗口最多僵 1s 就抛错收尾。
     $sp.WriteTimeout = 1000
     $sp.Open()
-    # 等驱动把连接准备好，期间泵消息（裸 Sleep 会让窗口卡 100ms）
-    $t0 = Get-Date
-    while (((Get-Date) - $t0).TotalMilliseconds -lt 100) {
-        Start-Sleep -Milliseconds 10
-        [System.Windows.Forms.Application]::DoEvents()
-    }
+    Start-Sleep -Milliseconds 100
     return $sp
 }
 
 function Send-Bytes {
     param($sp, [byte[]]$bytes, [int]$baudRate, [switch]$NoDrain, [switch]$Cancellable)
 
-    # 块大小 4096B：整帧只要 3 次写。
-    #
-    # 关键：用 BaseStream.WriteAsync（重叠 I/O）而不是同步 $sp.Write。
-    # 同步 Write 会把 UI 线程整个卡在串口上 —— 窗口一旦缩到后台/被切走，
-    # 消息队列没人泵，就"叫不醒、关不掉、点任务栏拉不回"。
-    # 重叠写让 Write 立即返回，等待期间用 DoEvents 泵消息，
-    # 窗口在发送期间永远可交互（等价于"后台线程发串口"，且没有跨线程的端口生命周期问题）。
-    # 实测 CH340 支持重叠写：64B 约 14ms，连续 5 次全部成功。
+    # 块大小 4096B：整帧只要 3 次 Write。Write 会阻塞到驱动缓冲腾出空间，
+    # 而驱动之后的排空是硬件在跑 —— 这样 UI 开销可以和线路时间重叠。
+    # （1024B 一块时，每块之间的 UI 工作会把线路时间挤在中间，白多出 ~20ms/帧。）
     $chunk = 4096
     $sw = [System.Diagnostics.Stopwatch]::StartNew()
+    $swPump = [System.Diagnostics.Stopwatch]::StartNew()
     for ($off = 0; $off -lt $bytes.Length; $off += $chunk) {
         if ($Cancellable -and -not $script:playing) { return }
         $n = [Math]::Min($chunk, $bytes.Length - $off)
         $sw.Restart()
-
-        $task = $sp.BaseStream.WriteAsync($bytes, $off, $n)
-
-        # 等写完成，期间一直泵消息（这就是 UI 不被卡住的来源）
-        while (-not $task.IsCompleted) {
-            [System.Windows.Forms.Application]::DoEvents()
-            Start-Sleep -Milliseconds 1
-            if ($Cancellable -and -not $script:playing) { return }
-        }
+        $sp.Write($bytes, $off, $n)
         $sw.Stop()
-
-        if ($task.IsFaulted) { throw $task.Exception.GetBaseException() }
-
         # 一块正常只要几 ms；超过 60ms 说明驱动/USB 卡了，记下来
         if ($sw.ElapsedMilliseconds -ge 60) {
             Log ("slow write: {0} ms for {1} B at offset {2} (frame {3} B)" -f `
@@ -986,8 +969,11 @@ function Send-Bytes {
         if (-not $form.IsDisposed) {
             $progress.Value = [int](100 * ($off + $n) / $bytes.Length)
         }
+        if ($swPump.ElapsedMilliseconds -ge 20) {
+            [System.Windows.Forms.Application]::DoEvents()
+            $swPump.Restart()
+        }
     }
-    [System.Windows.Forms.Application]::DoEvents()
     # 播放路径(-NoDrain)不要每帧 Flush()：
     # SerialPort.BaseStream.Flush() 会等发送缓冲清空，等于把整整一帧的线路时间
     # 再串行等一遍 -> 每帧变成"线路时间 + 其它开销"，两者无法重叠。

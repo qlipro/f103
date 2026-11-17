@@ -46,3 +46,10 @@ tools/img2lcd_gui.log.old
 tools/board_baud.txt
 *.bak
 *.old
+
+# ---- 打包输出（exe 由 tools/launcher/build.ps1 生成）----
+dist/_tmp/
+dist/out.txt
+dist/err.txt
+dist/img2lcd_gui.log
+dist/board_baud.txt
