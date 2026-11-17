@@ -22,7 +22,7 @@ $script:lowResW = 0
 
 # ---- 会话日志（文件 + 界面）----
 # 卡死时窗口可能不响应，但文件里的最后几行能告诉我们卡在哪一步
-$script:guiBuild = '2026-11-18g'
+$script:guiBuild = '2026-11-18h'
 # 工具自身所在目录：直接用 powershell -File 跑时有 $PSScriptRoot；
 # 被打包程序托管运行（PowerShell SDK runspace）时 $PSScriptRoot 可能为空，退回当前目录。
 $script:toolDir = if ($PSScriptRoot) { $PSScriptRoot } else { (Get-Location).Path }
@@ -744,7 +744,7 @@ function Get-ColorGain {
 # 区域框填 "x,y,w,h"（可只写 x,y，表示从该点到屏幕右下角），留空 = 全屏。
 # 抓指定区域 -> 走和"发图"完全同一条管线（缩放 + 色彩补偿 + RGB332/RLE）-> 发送
 function Grab-RegionAndSend {
-    param([int]$rx, [int]$ry, [int]$rw, [int]$rh, [switch]$Quiet, [switch]$AllowDuringPlay)
+    param([int]$rx, [int]$ry, [int]$rw, [int]$rh, [switch]$Quiet, [switch]$AllowDuringPlay, [switch]$NoLog)
     # 连续抓屏内部会把 playing 置真（为了复用"停止"按钮），此时必须放行；
     # 手动点按钮时仍然禁止在播放中抓屏，避免和播放抢串口。
     if ($script:playing -and -not $AllowDuringPlay) { Log '抓屏: 播放中不能抓'; return }
@@ -771,7 +771,7 @@ function Grab-RegionAndSend {
         $g.Dispose()
     }
 
-    Log ("抓屏: 区域 ({0},{1}) {2}x{3}（屏幕 {4}x{5}）" -f $rx, $ry, $rw, $rh, $sb.Width, $sb.Height)
+    if (-not $NoLog) { Log ("抓屏: 区域 ({0},{1}) {2}x{3}（屏幕 {4}x{5}）" -f $rx, $ry, $rw, $rh, $sb.Width, $sb.Height) }
 
     # 替换当前图片，走和载入图片完全一样的渲染 + 编码路径
     if ($script:srcImg) { try { $script:srcImg.Dispose() } catch { } }
@@ -824,10 +824,10 @@ function Grab-RegionAndSend {
             }
         }
         $avgL = if ($nL -gt 0) { $sumL / $nL } else { 0 }
-        Log ("抓屏统计: 平均亮度 {0:N0}/255, 近黑像素 {1:N0}%" -f $avgL, (100.0 * $nBlack / [Math]::Max(1, $nL)))
+        if (-not $NoLog) { Log ("抓屏统计: 平均亮度 {0:N0}/255, 近黑像素 {1:N0}%" -f $avgL, (100.0 * $nBlack / [Math]::Max(1, $nL))) }
     }
     $resNote = if ($usedRes -lt 128) { ('{0} 宽+放大' -f $usedRes) } else { '原分辨率' }
-    Log ("抓屏完成: 编码后 {0} 字节（{1}，量化 {2} 级，上限约 {3} B）" -f $script:frame.Length, $resNote, $usedLevels, $maxBytes)
+    if (-not $NoLog) { Log ("抓屏完成: 编码后 {0} 字节（{1}，量化 {2} 级，上限约 {3} B）" -f $script:frame.Length, $resNote, $usedLevels, $maxBytes) }
 
     if ($script:frame.Length -gt $maxBytes * 1.4) {
         Log ("放弃发送: {0} B 远超安全上限 {1} B，发了也收不全，还会把板子卡住（需重进 display> 恢复）" -f $script:frame.Length, $maxBytes)
@@ -869,7 +869,8 @@ function Start-ContinuousCapture {
         Log ("连续抓屏开始: ({0},{1}) {2}x{3} -> {4} @ {5}, 间隔 {6} ms" -f $rx, $ry, $rw, $rh, $portName, $baudRate, $gap)
 
         while ($script:playing -and -not $form.IsDisposed) {
-            Grab-RegionAndSend -rx $rx -ry $ry -rw $rw -rh $rh -Quiet -AllowDuringPlay   # 只抓+编码
+            $tFrame = Get-Date
+            Grab-RegionAndSend -rx $rx -ry $ry -rw $rw -rh $rh -Quiet -AllowDuringPlay -NoLog   # 只抓+编码
             if (-not $script:frame) { break }
             try {
                 Send-Bytes -sp $sp -bytes $script:frame -baudRate $baudRate -NoDrain
@@ -878,6 +879,16 @@ function Start-ContinuousCapture {
                 break
             }
             $n++
+            # 限速：链路实测约 150 KB/s，留余量按 130 KB/s 走。
+            # 不限速会把板子喂爆（12.4KB/帧 x 14fps = 174 KB/s，板子收不全 -> 卡在半帧，
+            # 之后连静态图都会被吞掉，必须重进 display> 才能恢复）。
+            $needMs = ($script:frame.Length * 1000.0) / 130000.0
+            $spentMs = ((Get-Date) - $tFrame).TotalMilliseconds
+            $sleepMs = [int]($needMs - $spentMs)
+            if ($sleepMs -gt 0) {
+                Start-Sleep -Milliseconds $sleepMs
+                [System.Windows.Forms.Application]::DoEvents()
+            }
             if (((Get-Date) - $tLog).TotalSeconds -ge 2) {
                 $secs = [Math]::Max(0.001, ((Get-Date) - $tStart).TotalSeconds)
                 Log ("连续抓屏: {0} 帧, {1:F1}s, {2:F1} fps" -f $n, $secs, ($n / $secs))
