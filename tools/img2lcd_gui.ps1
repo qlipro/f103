@@ -24,7 +24,7 @@ $script:lowResW = 0
 
 # ---- 会话日志（文件 + 界面）----
 # 卡死时窗口可能不响应，但文件里的最后几行能告诉我们卡在哪一步
-$script:guiBuild = '2026-11-20c'
+$script:guiBuild = '2026-11-20d'
 # 工具自身所在目录：直接用 powershell -File 跑时有 $PSScriptRoot；
 # 被打包程序托管运行（PowerShell SDK runspace）时 $PSScriptRoot 可能为空，退回当前目录。
 $script:toolDir = if ($PSScriptRoot) { $PSScriptRoot } else { (Get-Location).Path }
@@ -739,7 +739,7 @@ $grpPort.Controls.Add($lblBaud)
 # 波特率改成下拉档位（和固件的编译档位一一对应，避免手打错数字）
 # 档位表必须和固件 display_mode.c 里的 disp_baud_table[] 顺序一致：
 #   idx 0=921600  1=1152000  2=1500000  3=2000000
-$script:baudTable   = @(921600, 1152000, 1500000, 2000000)
+$script:baudTable   = @(921600, 1152000, 1500000, 2000000, 3000000)
 $script:boardBaudFile = Join-Path $script:toolDir 'board_baud.txt'
 $script:boardBaud   = 2000000      # 固件默认档；下面用文件记忆上次的值
 try {
