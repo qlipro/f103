@@ -1089,6 +1089,16 @@ function Grab-ScreenAndSend {
 # 框选截图：冻结整屏 -> 拖一个矩形 -> 返回 Rectangle（Esc/右键取消返回 $null）
 function Select-ScreenRect {
     # 框选也要物理像素：临时切 DPI 感知，选区窗口设成物理分辨率，鼠标坐标也就是物理坐标
+    # 关键：先把本窗口藏起来，再拍"冻结画面"，否则框选时看到的那张图里工具还在，
+    # 而且你照着它框的区域和真正抓到的内容会不一致。
+    $hidSelf = $false
+    if ($chkHideMe.Checked -and $form.Visible) {
+        $form.Hide()
+        $hidSelf = $true
+        Start-Sleep -Milliseconds 150
+        [System.Windows.Forms.Application]::DoEvents()
+    }
+
     $hctxSel = if ('F103Dpi' -as [type]) { [F103Dpi]::PushAware() } else { [IntPtr]::Zero }
     $sb = if ('F103Dpi' -as [type]) { New-Object System.Drawing.Rectangle(0, 0, [F103Dpi]::ScreenW, [F103Dpi]::ScreenH) } else { [System.Windows.Forms.Screen]::PrimaryScreen.Bounds }
 
@@ -1176,6 +1186,7 @@ function Select-ScreenRect {
         $sel.Dispose()
         $shot.Dispose()
         if ('F103Dpi' -as [type] -and $hctxSel -ne [IntPtr]::Zero) { [F103Dpi]::PopAware($hctxSel) }
+        if ($hidSelf -and -not $form.IsDisposed) { $form.Show(); $form.Activate() }
         if (-not $form.IsDisposed) { $form.Activate() }
     }
 
