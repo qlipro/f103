@@ -22,7 +22,7 @@ $script:lowResW = 0
 
 # ---- 会话日志（文件 + 界面）----
 # 卡死时窗口可能不响应，但文件里的最后几行能告诉我们卡在哪一步
-$script:guiBuild = '2026-11-18m'
+$script:guiBuild = '2026-11-18p'
 # 工具自身所在目录：直接用 powershell -File 跑时有 $PSScriptRoot；
 # 被打包程序托管运行（PowerShell SDK runspace）时 $PSScriptRoot 可能为空，退回当前目录。
 $script:toolDir = if ($PSScriptRoot) { $PSScriptRoot } else { (Get-Location).Path }
@@ -344,7 +344,7 @@ $form.ShowInTaskbar = $true
 $form.Add_Shown({
     # DPI 感知后这里应是物理分辨率（1920x1080）；若还是 1536x864 说明 DPI 没生效
     $sbNow = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
-    Log ("屏幕尺寸: {0}x{1}（DPI 感知；抓屏按这个范围）" -f $sbNow.Width, $sbNow.Height)
+    Log ("窗口按 {0}x{1} 显示；抓屏会临时切 DPI 感知，按物理分辨率抓" -f $sbNow.Width, $sbNow.Height)
     Log ("窗口尺寸: {0}x{1}（AutoScale 后）" -f $form.Width, $form.Height)
     $form.Activate()
     $form.BringToFront()
@@ -578,31 +578,31 @@ $form.Controls.Add($lblPath)
 $grpFit = New-Object System.Windows.Forms.GroupBox
 $grpFit.Text = '缩放方式'
 $grpFit.Location = New-Object System.Drawing.Point(300, 90)
-$grpFit.Size = New-Object System.Drawing.Size(340, 66)
+$grpFit.Size = New-Object System.Drawing.Size(340, 96)
 $form.Controls.Add($grpFit)
 
 $rbFit = New-Object System.Windows.Forms.RadioButton
 $rbFit.Text = '完整(fit)'
-$rbFit.Location = New-Object System.Drawing.Point(10, 26)
-$rbFit.Size = New-Object System.Drawing.Size(76, 24)
+$rbFit.Location = New-Object System.Drawing.Point(12, 28)
+$rbFit.Size = New-Object System.Drawing.Size(96, 24)
 $rbFit.Checked = $true
 $grpFit.Controls.Add($rbFit)
 
 $rbFill = New-Object System.Windows.Forms.RadioButton
 $rbFill.Text = '铺满(fill)'
-$rbFill.Location = New-Object System.Drawing.Point(88, 26)
-$rbFill.Size = New-Object System.Drawing.Size(80, 24)
+$rbFill.Location = New-Object System.Drawing.Point(112, 28)
+$rbFill.Size = New-Object System.Drawing.Size(96, 24)
 $grpFit.Controls.Add($rbFill)
 
 $rbStretch = New-Object System.Windows.Forms.RadioButton
 $rbStretch.Text = '拉伸'
-$rbStretch.Location = New-Object System.Drawing.Point(170, 26)
-$rbStretch.Size = New-Object System.Drawing.Size(66, 24)
+$rbStretch.Location = New-Object System.Drawing.Point(212, 28)
+$rbStretch.Size = New-Object System.Drawing.Size(96, 24)
 $grpFit.Controls.Add($rbStretch)
 
 $grpPort = New-Object System.Windows.Forms.GroupBox
 $grpPort.Text = '串口（展示模式固件默认 2000000）'
-$grpPort.Location = New-Object System.Drawing.Point(300, 162)
+$grpPort.Location = New-Object System.Drawing.Point(300, 194)
 $grpPort.Size = New-Object System.Drawing.Size(340, 66)
 $form.Controls.Add($grpPort)
 
@@ -654,7 +654,7 @@ $grpPort.Controls.Add($cmbBaud)
 
 $grpAnim = New-Object System.Windows.Forms.GroupBox
 $grpAnim.Text = '动图'
-$grpAnim.Location = New-Object System.Drawing.Point(300, 234)
+$grpAnim.Location = New-Object System.Drawing.Point(300, 266)
 $grpAnim.Size = New-Object System.Drawing.Size(340, 78)
 $form.Controls.Add($grpAnim)
 
@@ -706,33 +706,33 @@ $grpAnim.Controls.Add($chkCompress)
 
 $chkRotate = New-Object System.Windows.Forms.CheckBox
 $chkRotate.Text = '旋转90°'
-$chkRotate.Location = New-Object System.Drawing.Point(240, 26)
-$chkRotate.Size = New-Object System.Drawing.Size(92, 24)
+$chkRotate.Location = New-Object System.Drawing.Point(12, 58)
+$chkRotate.Size = New-Object System.Drawing.Size(120, 24)
 $chkRotate.Add_CheckedChanged({ if (-not $script:playing -and $script:srcImg) { Show-FrameAt 0 } })
 $grpFit.Controls.Add($chkRotate)
 
 $btnSend = New-Object System.Windows.Forms.Button
 $btnSend.Text = '发送当前帧'
-$btnSend.Location = New-Object System.Drawing.Point(300, 322)
+$btnSend.Location = New-Object System.Drawing.Point(300, 354)
 $btnSend.Size = New-Object System.Drawing.Size(160, 36)
 $btnSend.Enabled = $false
 $form.Controls.Add($btnSend)
 
 $btnSave = New-Object System.Windows.Forms.Button
 $btnSave.Text = '保存当前帧...'
-$btnSave.Location = New-Object System.Drawing.Point(470, 322)
+$btnSave.Location = New-Object System.Drawing.Point(470, 354)
 $btnSave.Size = New-Object System.Drawing.Size(170, 36)
 $btnSave.Enabled = $false
 $form.Controls.Add($btnSave)
 
 $progress = New-Object System.Windows.Forms.ProgressBar
-$progress.Location = New-Object System.Drawing.Point(300, 366)
+$progress.Location = New-Object System.Drawing.Point(300, 398)
 $progress.Size = New-Object System.Drawing.Size(340, 18)
 $form.Controls.Add($progress)
 
 $log = New-Object System.Windows.Forms.TextBox
-$log.Location = New-Object System.Drawing.Point(300, 390)
-$log.Size = New-Object System.Drawing.Size(340, 236)
+$log.Location = New-Object System.Drawing.Point(300, 422)
+$log.Size = New-Object System.Drawing.Size(340, 232)
 $log.Multiline = $true
 $log.ReadOnly = $true
 $log.ScrollBars = 'Vertical'
@@ -855,27 +855,34 @@ function Grab-RegionAndSend {
     # 手动点按钮时仍然禁止在播放中抓屏，避免和播放抢串口。
     if ($script:playing -and -not $AllowDuringPlay) { Log '抓屏: 播放中不能抓'; return }
 
-    $sb = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
-    if ($rw -le 0 -or $rh -le 0) { Log '抓屏: 区域无效'; return }
-    if ($rx -lt 0) { $rx = 0 }
-    if ($ry -lt 0) { $ry = 0 }
-    if ($rx + $rw -gt $sb.Width) { $rw = $sb.Width - $rx }
-    if ($ry + $rh -gt $sb.Height) { $rh = $sb.Height - $ry }
-    if ($rw -le 0 -or $rh -le 0) { Log '抓屏: 区域超出屏幕'; return }
-
-    $bmp = New-Object System.Drawing.Bitmap($rw, $rh, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
-    $g = [System.Drawing.Graphics]::FromImage($bmp)
+    # 抓屏要物理像素：临时把当前线程切 DPI 感知，抓完立刻恢复
+    $hctx = if ('F103Dpi' -as [type]) { [F103Dpi]::PushAware() } else { [IntPtr]::Zero }
     try {
-        # CopyFromScreen 没有 6 个 int 的重载，块尺寸必须传 System.Drawing.Size。
-        # 锁屏时会抛异常，只提示，不影响其它功能
-        $g.CopyFromScreen($rx, $ry, 0, 0, (New-Object System.Drawing.Size($rw, $rh)))
-    } catch {
-        Log ("抓屏失败: {0}（屏幕被锁定时抓不了）" -f $_.Exception.Message)
-        $bmp.Dispose()
-        return
+        $sb = if ('F103Dpi' -as [type]) { New-Object System.Drawing.Rectangle(0, 0, [F103Dpi]::ScreenW, [F103Dpi]::ScreenH) } else { [System.Windows.Forms.Screen]::PrimaryScreen.Bounds }
+        if ($rw -le 0 -or $rh -le 0) { Log '抓屏: 区域无效'; return }
+        if ($rx -lt 0) { $rx = 0 }
+        if ($ry -lt 0) { $ry = 0 }
+        if ($rx + $rw -gt $sb.Width) { $rw = $sb.Width - $rx }
+        if ($ry + $rh -gt $sb.Height) { $rh = $sb.Height - $ry }
+        if ($rw -le 0 -or $rh -le 0) { Log '抓屏: 区域超出屏幕'; return }
+    
+        $bmp = New-Object System.Drawing.Bitmap($rw, $rh, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
+        $g = [System.Drawing.Graphics]::FromImage($bmp)
+        try {
+            # CopyFromScreen 没有 6 个 int 的重载，块尺寸必须传 System.Drawing.Size。
+            # 锁屏时会抛异常，只提示，不影响其它功能
+            $g.CopyFromScreen($rx, $ry, 0, 0, (New-Object System.Drawing.Size($rw, $rh)))
+        } catch {
+            Log ("抓屏失败: {0}（屏幕被锁定时抓不了）" -f $_.Exception.Message)
+            $bmp.Dispose()
+            return
+        } finally {
+            $g.Dispose()
+        }
     } finally {
-        $g.Dispose()
+        if ('F103Dpi' -as [type] -and $hctx -ne [IntPtr]::Zero) { [F103Dpi]::PopAware($hctx) }
     }
+
 
     if (-not $NoLog) { Log ("抓屏: 区域 ({0},{1}) {2}x{3}（屏幕 {4}x{5}）" -f $rx, $ry, $rw, $rh, $sb.Width, $sb.Height) }
 
@@ -1051,7 +1058,9 @@ function Grab-ScreenAndSend {
 
 # 框选截图：冻结整屏 -> 拖一个矩形 -> 返回 Rectangle（Esc/右键取消返回 $null）
 function Select-ScreenRect {
-    $sb = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+    # 框选也要物理像素：临时切 DPI 感知，选区窗口设成物理分辨率，鼠标坐标也就是物理坐标
+    $hctxSel = if ('F103Dpi' -as [type]) { [F103Dpi]::PushAware() } else { [IntPtr]::Zero }
+    $sb = if ('F103Dpi' -as [type]) { New-Object System.Drawing.Rectangle(0, 0, [F103Dpi]::ScreenW, [F103Dpi]::ScreenH) } else { [System.Windows.Forms.Screen]::PrimaryScreen.Bounds }
 
     $shot = New-Object System.Drawing.Bitmap($sb.Width, $sb.Height, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
     $g = [System.Drawing.Graphics]::FromImage($shot)
@@ -1136,6 +1145,7 @@ function Select-ScreenRect {
         $form.TopMost = $wasTop
         $sel.Dispose()
         $shot.Dispose()
+        if ('F103Dpi' -as [type] -and $hctxSel -ne [IntPtr]::Zero) { [F103Dpi]::PopAware($hctxSel) }
         if (-not $form.IsDisposed) { $form.Activate() }
     }
 
