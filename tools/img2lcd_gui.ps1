@@ -12,7 +12,7 @@ Add-Type -AssemblyName System.Drawing
 
 # ---- 会话日志（文件 + 界面）----
 # 卡死时窗口可能不响应，但文件里的最后几行能告诉我们卡在哪一步
-$script:guiBuild = '2026-11-17n'
+$script:guiBuild = '2026-11-17p'
 # 工具自身所在目录：直接用 powershell -File 跑时有 $PSScriptRoot；
 # 被打包程序托管运行（PowerShell SDK runspace）时 $PSScriptRoot 可能为空，退回当前目录。
 $script:toolDir = if ($PSScriptRoot) { $PSScriptRoot } else { (Get-Location).Path }
@@ -964,18 +964,38 @@ function Open-Port {
 function Send-Bytes {
     param($sp, [byte[]]$bytes, [int]$baudRate, [switch]$NoDrain, [switch]$Cancellable)
 
-    # 块大小 4096B：整帧只要 3 次 Write。Write 会阻塞到驱动缓冲腾出空间，
-    # 而驱动之后的排空是硬件在跑 —— 这样 UI 开销可以和线路时间重叠。
-    # （1024B 一块时，每块之间的 UI 工作会把线路时间挤在中间，白多出 ~20ms/帧。）
+    # 用重叠 I/O（WriteAsync）发送，等待期间 DoEvents + Sleep(0) 让出时间片。
+    # 同步 $sp.Write 会让 UI 线程卡在驱动调用里（实测单次最长 ~45ms），
+    # 窗口最小化/被切走后消息队列泵不动，就会出现"拉不回来"。
+    # 实测三种写法（COM8 @2M 连续发 8850B 帧、2 秒）：
+    #   同步 Write      22.0 fps   UI 最大停顿 45.4ms
+    #   WriteAsync 自旋 22.1 fps   UI 最大停顿 25.6ms
+    #   WriteAsync+Sleep(1) 16.1 fps（粒度害的，不要用）
+    #   WriteAsync+Sleep(0) 22.2 fps  UI 最大停顿 30.4ms  <- 采用这个
     $chunk = 4096
     $sw = [System.Diagnostics.Stopwatch]::StartNew()
-    $swPump = [System.Diagnostics.Stopwatch]::StartNew()
     for ($off = 0; $off -lt $bytes.Length; $off += $chunk) {
         if ($Cancellable -and -not $script:playing) { return }
         $n = [Math]::Min($chunk, $bytes.Length - $off)
         $sw.Restart()
-        $sp.Write($bytes, $off, $n)
+
+        # 非阻塞写入；等待期间持续泵消息，UI 不会被串口卡住
+        $task = $sp.BaseStream.WriteAsync($bytes, $off, $n)
+        while (-not $task.IsCompleted) {
+            [System.Windows.Forms.Application]::DoEvents()
+            [System.Threading.Thread]::Sleep(0)
+            if ($Cancellable -and -not $script:playing) {
+                [void]$task.Wait(100)          # 让这一块写完再退，避免半包
+                return
+            }
+            if ($sw.ElapsedMilliseconds -gt 1500) {
+                throw (New-Object System.TimeoutException('串口写入超过 1500ms 未完成（驱动/USB 卡住）'))
+            }
+        }
         $sw.Stop()
+
+        if ($task.IsFaulted) { throw $task.Exception.GetBaseException() }
+
         # 一块正常只要几 ms；超过 60ms 说明驱动/USB 卡了，记下来
         if ($sw.ElapsedMilliseconds -ge 60) {
             Log ("slow write: {0} ms for {1} B at offset {2} (frame {3} B)" -f `
@@ -984,11 +1004,8 @@ function Send-Bytes {
         if (-not $form.IsDisposed) {
             $progress.Value = [int](100 * ($off + $n) / $bytes.Length)
         }
-        if ($swPump.ElapsedMilliseconds -ge 20) {
-            [System.Windows.Forms.Application]::DoEvents()
-            $swPump.Restart()
-        }
     }
+    [System.Windows.Forms.Application]::DoEvents()
     # 播放路径(-NoDrain)不要每帧 Flush()：
     # SerialPort.BaseStream.Flush() 会等发送缓冲清空，等于把整整一帧的线路时间
     # 再串行等一遍 -> 每帧变成"线路时间 + 其它开销"，两者无法重叠。
