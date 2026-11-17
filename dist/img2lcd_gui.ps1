@@ -19,8 +19,6 @@ $script:frameLevels = 0
 $script:shotLevels = $null   # 上次抓屏选定的量化级别（锁存，避免色调跳动）
 # 抓屏降分辨率放大：>0 表示先缩到 lowResW 宽、再用最近邻放大回 128x160
 $script:lowResW = 0
-# 抖动开关状态（勾选框建好后会再次同步）
-if ('LcdFrameEncoder' -as [type]) { [LcdFrameEncoder]::Dither = $false }
 [System.Windows.Forms.Application]::EnableVisualStyles()
 
 # ---- 会话日志（文件 + 界面）----
@@ -1028,6 +1026,8 @@ function Grab-RegionAndSend {
     # 上限放宽到 20KB：RGB332 一帧最大就是 128*160=20480 B，所以 20KB 等于"不降质"。
     # 依据：动图实测 16036 B/帧 在 2M 下正常播放，之前的 14KB 定得保守。
     $maxBytes = if ($MaxBytes -gt 0) { $MaxBytes } else { [int](20000 * $baudNow / 2000000) }
+    # 真彩色(RGB565)一帧固定约 40KB，且降质/降分辨率对它无效：直接放开上限
+    if ('LcdFrameEncoder' -as [type]) { if ([LcdFrameEncoder]::V1) { $maxBytes = 0x7FFFFFFF } }
 
     # 质量阶梯：先保画质，装不下再逐级加重量化，最后才降分辨率（缩到 64/48/32 宽再放大）。
     # 屏幕内容的色阶太多，RLE 压不动，单帧能到 17KB；而板子 2M 下大约只能收 7KB，
@@ -1055,8 +1055,6 @@ function Grab-RegionAndSend {
     } finally {
         $script:frameLevels = 0
         $script:lowResW = 0
-# 抖动开关状态（勾选框建好后会再次同步）
-if ('LcdFrameEncoder' -as [type]) { [LcdFrameEncoder]::Dither = $false }
     }
     # 采样亮度：抓到的如果本来就是暗画面，屏上看着就像"没显示"
     if ($script:convBmp) {
