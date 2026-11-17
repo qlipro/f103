@@ -221,6 +221,32 @@ $script:sp          = $null
 
 # ---------------- 图像处理 ----------------
 
+# 进程是 DPI 感知的（抓屏需要物理像素），但 WinForms 不会自动缩放写死的布局，
+# 所以在显示前按 当前DPI/96 把所有控件（含字体）等比放大一遍。
+function Get-UiScale {
+    try {
+        $bmp = New-Object System.Drawing.Bitmap(1, 1)
+        $dpi = $bmp.VerticalResolution
+        $bmp.Dispose()
+        if ($dpi -gt 0) { return ($dpi / 96.0) }
+    } catch { }
+    return 1.0
+}
+
+function Scale-Controls {
+    param($parent, [double]$s)
+    if ($s -le 1.001) { return }
+    foreach ($c in @($parent.Controls)) {
+        if ($null -eq $c) { continue }
+        $c.Location = New-Object System.Drawing.Point([int]($c.Location.X * $s), [int]($c.Location.Y * $s))
+        $c.Size = New-Object System.Drawing.Size([int]($c.Size.Width * $s), [int]($c.Size.Height * $s))
+        if ($c.Font) {
+            $c.Font = New-Object System.Drawing.Font($c.Font.FontFamily, [single]($c.Font.SizeInPoints * $s), $c.Font.Style)
+        }
+        if ($c.HasChildren) { Scale-Controls $c $s }
+    }
+}
+
 function New-ConvertedBitmap {
     # TW/TH 是目标画布尺寸，默认就是面板 128x160；旋转横屏时会传 160x128。
     param([System.Drawing.Image]$img, [string]$fit, [int]$TW = 0, [int]$TH = 0)
@@ -309,8 +335,7 @@ $form.Text = 'LCD 图片/动图转换发送  (128x160 RGB565)'
 $form.ClientSize = New-Object System.Drawing.Size(660, 760)
 # 布局按 96 DPI 设计；进程是 DPI 感知的，必须让 WinForms 按比例缩放整个布局，
 # 否则在 125% 屏幕上控件按原始像素渲染 -> 文字塞不下（"启用"被截成"后"）。
-$form.AutoScaleDimensions = New-Object System.Drawing.SizeF(96.0, 96.0)
-$form.AutoScaleMode = [System.Windows.Forms.AutoScaleMode]::Dpi
+
 $form.StartPosition = 'CenterScreen'
 $form.AllowDrop = $true
 $form.FormBorderStyle = 'FixedSingle'
@@ -813,6 +838,17 @@ function Get-ColorGain {
 # 抓屏幕 -> 走和"发图"完全同一条管线（缩放 + 色彩补偿 + RGB332/RLE）-> 发送
 # 区域框填 "x,y,w,h"（可只写 x,y，表示从该点到屏幕右下角），留空 = 全屏。
 # 抓指定区域 -> 走和"发图"完全同一条管线（缩放 + 色彩补偿 + RGB332/RLE）-> 发送
+# 屏幕物理范围：临时把当前线程切成 DPI 感知，拿到的是真实分辨率（1920x1080），
+# 而 UI 本身仍走系统缩放（界面不会因为 100% 渲染而被挤扁）。
+function Get-ScreenRect {
+    if ('F103Dpi' -as [type]) {
+        $h = [F103Dpi]::PushAware()
+        try { return (New-Object System.Drawing.Rectangle(0, 0, [F103Dpi]::ScreenW, [F103Dpi]::ScreenH)) }
+        finally { [F103Dpi]::PopAware($h) }
+    }
+    return [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+}
+
 function Grab-RegionAndSend {
     param([int]$rx, [int]$ry, [int]$rw, [int]$rh, [switch]$Quiet, [switch]$AllowDuringPlay, [switch]$NoLog, [int]$MaxBytes = 0)
     # 连续抓屏内部会把 playing 置真（为了复用"停止"按钮），此时必须放行；
@@ -1878,7 +1914,12 @@ if ($SelfTest) {
     return
 }
 
-[void]$form.ShowDialog()
+$uiScale = Get-UiScale
+if ($uiScale -gt 1.001) {
+    Log ("界面按 {0:P0} 缩放（{1:N0} DPI）" -f ($uiScale - 1.0), ($uiScale * 96))
+}
+Scale-Controls $form $uiScale
+$form.ShowDialog()
 
 $script:playing = $false
 if ($script:pvBmp)   { $script:pvBmp.Dispose() }
