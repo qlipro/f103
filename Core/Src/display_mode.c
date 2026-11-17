@@ -116,6 +116,8 @@ static uint8_t  at_default  = 1;   /* 当前屏幕是否就是默认提示画面
 static uint32_t last_frame_ms = 0;       /* 半帧超时用：最后一次收到字节的时刻 */
 static uint32_t last_rx_ms    = 0;       /* 空闲返回用：最后一次收到串口字节的时刻 */
 static uint8_t  hold_forever = 0;    /* 收到 v3 单帧后置 1：豁免空闲恢复，一直显示 */
+static uint8_t  v1_half = 0;   /* v1(RGB565)：0=等高字节 1=已收高字节 */
+static uint8_t  v1_hi   = 0;
 static uint8_t  hdr[DISP_HDR_LEN];
 static uint8_t  hdr_len     = 0;
 static uint16_t img_w       = 0;
@@ -457,6 +459,35 @@ static uint8_t dec_step(void)
         return 0;
     }
 
+#if DISP_BAND_ROWS > 0
+    /* v1（RGB565）在分带模式下：两字节拼一个像素，直接写进 band_buf（本来就是 RGB565 大端） */
+    if (frame_mode == FM_V1) {
+        if (!v1_half) {
+            v1_hi = b;
+            v1_half = 1;
+        } else {
+            if (band_fill >= band_px) {
+                band_flush();
+            }
+            band_p[band_fill * 2u]      = v1_hi;   /* 高字节先到 */
+            band_p[band_fill * 2u + 1u] = b;
+            band_fill++;
+            v1_half = 0;
+        }
+        rx_drop();
+        if (left_bytes > 0) {
+            left_bytes--;
+        }
+        if (left_bytes == 0) {
+            if (band_fill > 0) {
+                band_flush();
+            }
+            frame_done = 1;
+        }
+        return 1;
+    }
+#endif
+
     if (frame_mode == FM_V1) {
         if (!out_put(b)) {
             return 0;
@@ -594,6 +625,7 @@ void Display_Enter(void)
     last_frame_ms = 0;
     last_rx_ms = HAL_GetTick();      /* 进入即默认状态：从这一刻开始算空闲时间 */
     hold_forever = 0;
+    v1_half = 0;
     at_default = 1;
 #if DISP_BAND_ROWS > 0
     band_fill = 0;
@@ -788,7 +820,9 @@ void Display_Poll(void)
 
                 if (hdr[2] == '1') {
                     frame_mode = FM_V1;
+                    hold_forever = 1;   /* v1(RGB565) 只用于单张图：一直显示，不参与空闲恢复 */
                     left_bytes = (uint32_t)img_w * img_h * 2u;
+                v1_half = 0;
                 } else {
                     frame_mode = (hdr[3] == 0) ? FM_RAW332 : FM_RLE332;
                     /* v3 = 单帧静态图：板子一直显示这一帧，不参与空闲恢复 */

@@ -25,7 +25,7 @@ if ('LcdFrameEncoder' -as [type]) { [LcdFrameEncoder]::Dither = $false }
 
 # ---- 会话日志（文件 + 界面）----
 # 卡死时窗口可能不响应，但文件里的最后几行能告诉我们卡在哪一步
-$script:guiBuild = '2026-11-19i'
+$script:guiBuild = '2026-11-19j'
 # 工具自身所在目录：直接用 powershell -File 跑时有 $PSScriptRoot；
 # 被打包程序托管运行（PowerShell SDK runspace）时 $PSScriptRoot 可能为空，退回当前目录。
 $script:toolDir = if ($PSScriptRoot) { $PSScriptRoot } else { (Get-Location).Path }
@@ -70,6 +70,10 @@ public static class LcdFrameEncoder
     // 抖动开关：量化前给每个通道加一点 4x4 Bayer 偏移，减轻 RGB332 的色阶断层。
     // 由界面上的"抖动(提画质)"勾选框设置；代价是相邻像素变化 -> 帧会略变大。
     public static bool Dither = false;
+    // 真彩色开关：true 时输出 v1 协议（'L','F','1','M' + w,h + RGB565 大端，2 字节/像素）。
+    // 帧大小约为 RGB332 的 2~3 倍，只适合单张图或很慢的连续画面。
+    public static bool V1 = false;
+
     private static readonly int[] BAYER4 = new int[16] {
          0,  8,  2, 10,
         12,  4, 14,  6,
@@ -110,6 +114,35 @@ public static class LcdFrameEncoder
                 lut[k] = (byte)(v + 0.5);
             }
         }
+        if (V1)
+        {
+            // ---- v1 RGB565 输出 ----
+            byte[] p2 = new byte[w * h * 2];
+            int o = 0;
+            for (int y2 = 0; y2 < h; y2++)
+            {
+                int bi = y2 * stride;
+                for (int x2 = 0; x2 < w; x2++)
+                {
+                    int ii = bi + x2 * 4;
+                    int bb2 = bgra[ii], gg2 = bgra[ii + 1], rr2 = bgra[ii + 2];
+                    int r3 = (int)(rr2 * rGain); if (r3 > 255) r3 = 255; else if (r3 < 0) r3 = 0;
+                    int b3 = (int)(bb2 * bGain); if (b3 > 255) b3 = 255; else if (b3 < 0) b3 = 0;
+                    r3 = lut[r3]; gg2 = lut[gg2]; b3 = lut[b3];
+                    int c5 = ((r3 >> 3) << 11) | ((gg2 >> 2) << 5) | (b3 >> 3);
+                    p2[o] = (byte)(c5 >> 8);
+                    p2[o + 1] = (byte)c5;
+                    o += 2;
+                }
+            }
+            byte[] f2 = new byte[8 + p2.Length];
+            f2[0] = (byte)'L'; f2[1] = (byte)'F'; f2[2] = (byte)'1'; f2[3] = (byte)'M';
+            f2[4] = (byte)(w & 0xFF); f2[5] = (byte)(w >> 8);
+            f2[6] = (byte)(h & 0xFF); f2[7] = (byte)(h >> 8);
+            System.Array.Copy(p2, 0, f2, 8, p2.Length);
+            return f2;
+        }
+
         double step = levels > 1 ? 255.0 / (levels - 1) : 0.0;
         byte[] px = new byte[w * h];
         for (int y = 0; y < h; y++)
@@ -529,21 +562,32 @@ $tbBright.Add_Scroll({ $lblBrVal.Text = [string]$tbBright.Value; if (-not $scrip
 
 # 画质 / 帧率 开关（蓝色是显示质量，不属于色彩补偿，但放这里最省地方）
 $chkDither = New-Object System.Windows.Forms.CheckBox
-$chkDither.Text = '抖动（提画质，帧会变大）'
+$chkDither.Text = '抖动(提画质)'
 $chkDither.Location = New-Object System.Drawing.Point(6, 240)
-$chkDither.Size = New-Object System.Drawing.Size(254, 20)
+$chkDither.Size = New-Object System.Drawing.Size(124, 20)
 $chkDither.Checked = $false
 $grpColor.Controls.Add($chkDither)
 
 $chkHalfRes = New-Object System.Windows.Forms.CheckBox
-$chkHalfRes.Text = '限制帧大小（自动降质，提帧率）'
-$chkHalfRes.Location = New-Object System.Drawing.Point(6, 262)
-$chkHalfRes.Size = New-Object System.Drawing.Size(254, 20)
+$chkHalfRes.Text = '限制帧大小(降质提帧)'
+$chkHalfRes.Location = New-Object System.Drawing.Point(132, 240)
+$chkHalfRes.Size = New-Object System.Drawing.Size(132, 20)
 $chkHalfRes.Checked = $false
 $grpColor.Controls.Add($chkHalfRes)
 
+$chkTrueColor = New-Object System.Windows.Forms.CheckBox
+$chkTrueColor.Text = '真彩色 RGB565（帧大 2~3 倍，动图会很慢）'
+$chkTrueColor.Location = New-Object System.Drawing.Point(6, 262)
+$chkTrueColor.Size = New-Object System.Drawing.Size(254, 20)
+$chkTrueColor.Checked = $false
+$grpColor.Controls.Add($chkTrueColor)
+
 $chkDither.Add_CheckedChanged({
     if ('LcdFrameEncoder' -as [type]) { [LcdFrameEncoder]::Dither = [bool]$chkDither.Checked }
+    if (-not $script:playing -and $script:srcImg) { Show-FrameAt 0 }
+})
+$chkTrueColor.Add_CheckedChanged({
+    if ('LcdFrameEncoder' -as [type]) { [LcdFrameEncoder]::V1 = [bool]$chkTrueColor.Checked }
     if (-not $script:playing -and $script:srcImg) { Show-FrameAt 0 }
 })
 $chkHalfRes.Add_CheckedChanged({
