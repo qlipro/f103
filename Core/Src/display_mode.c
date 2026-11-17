@@ -166,10 +166,12 @@ static void uart_set_baud(uint32_t baud)
     /* 16 倍过采样下上限是 pclk/16 = 2.25M；更高的档位必须切到 8 倍过采样(OVER8)，
      * 上限变成 pclk/8 = 4.5M。3M 在 36MHz/8 下分频正好 1.5，零误差。 */
     if (baud * 16u > pclk) {
-        uint32_t div = (pclk + baud * 4u) / (baud * 8u);      /* 四舍五入 */
+        /* OVER8：USARTDIV = pclk/(8*baud)，小数只有 3 位。
+         * 用 1/8 为单位的整数：div8 = round(pclk/baud)
+         *   mantissa = div8>>3, fraction = div8&7, BRR = (mantissa<<4)|fraction
+        uint32_t div8 = (pclk + (baud >> 1)) / baud;
         huart2.Instance->CR1 |= USART_CR1_OVER8_BIT;
-        huart2.Instance->BRR = (uint16_t)((div & 0xFFF0u) | ((div & 0x0Fu) >> 1));
-    } else {
+        huart2.Instance->BRR = (uint16_t)(((div8 >> 3) << 4) | (div8 & 0x07u));
         huart2.Instance->CR1 &= ~USART_CR1_OVER8_BIT;
         huart2.Instance->BRR = (uint16_t)UART_BRR_SAMPLING16(pclk, baud);
     }
