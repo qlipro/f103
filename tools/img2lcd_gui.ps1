@@ -12,7 +12,7 @@ Add-Type -AssemblyName System.Drawing
 
 # ---- 会话日志（文件 + 界面）----
 # 卡死时窗口可能不响应，但文件里的最后几行能告诉我们卡在哪一步
-$script:guiBuild = '2026-11-17m'
+$script:guiBuild = '2026-11-17n'
 # 工具自身所在目录：直接用 powershell -File 跑时有 $PSScriptRoot；
 # 被打包程序托管运行（PowerShell SDK runspace）时 $PSScriptRoot 可能为空，退回当前目录。
 $script:toolDir = if ($PSScriptRoot) { $PSScriptRoot } else { (Get-Location).Path }
@@ -135,7 +135,22 @@ public static class LcdFrameEncoder
 }
 "@
 if (-not ('LcdFrameEncoder' -as [type])) {
-    Add-Type -TypeDefinition $encSrc -Language CSharp
+    # 打包版（dist\f103_tool.exe）已经把编码器编进 exe，这里通常不会执行；
+    # 直接用 powershell 跑脚本时才会走 Add-Type。失败时一定要留痕，
+    # 否则表现为"能开界面但发出去 0 字节 + 找不到类型"。
+    try {
+        Add-Type -TypeDefinition $encSrc -Language CSharp -ErrorAction Stop
+    } catch {
+        $encErr = "编码器编译失败(Add-Type): " + $_.Exception.Message
+        try { [System.IO.File]::AppendAllText($script:logFile, ("[{0}] {1}`r`n" -f (Get-Date -Format 'HH:mm:ss'), $encErr)) } catch { }
+        Write-Host $encErr
+        try { [System.Windows.Forms.MessageBox]::Show($encErr, 'f103 tool') } catch { }
+    }
+    if (-not ('LcdFrameEncoder' -as [type])) {
+        $encErr2 = '编码器类型 LcdFrameEncoder 不可用：会无法编码/发送'
+        try { [System.IO.File]::AppendAllText($script:logFile, ("[{0}] {1}`r`n" -f (Get-Date -Format 'HH:mm:ss'), $encErr2)) } catch { }
+        Write-Host $encErr2
+    }
 }
 
 $W = 128

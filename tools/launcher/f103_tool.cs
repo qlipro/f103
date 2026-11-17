@@ -16,6 +16,7 @@
 // ASCII only on purpose: keeps Add-Type compilation free of encoding surprises.
 
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Management.Automation;
 using System.Management.Automation.Runspaces;

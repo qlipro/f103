@@ -32,6 +32,32 @@ Write-Host ("PS SDK : {0}" -f $sma)
 $exe = Join-Path $OutDir 'f103_tool.exe'
 if (Test-Path -LiteralPath $exe) { Remove-Item -LiteralPath $exe -Force }
 
+# The frame encoder (LcdFrameEncoder) lives in img2lcd_gui.ps1 as a C# here-string.
+# Compile it INTO this exe so the packaged app never needs Add-Type at runtime
+# (runtime compilation was failing inside the hosted runspace for some users).
+# Extraction keeps a single source of truth: the .ps1 stays authoritative.
+$toolPs1 = Join-Path $root 'tools\img2lcd_gui.ps1'
+if (-not (Test-Path -LiteralPath $toolPs1)) { throw "missing $toolPs1" }
+$psText = [System.IO.File]::ReadAllText($toolPs1, [System.Text.Encoding]::UTF8)
+
+$startMark = '$encSrc = @"'
+$iStart = $psText.IndexOf($startMark)
+if ($iStart -lt 0) { throw 'cannot find $encSrc here-string in img2lcd_gui.ps1' }
+$iStart = $iStart + $startMark.Length
+if ($psText.Substring($iStart, 2) -eq "`r`n") { $iStart += 2 } elseif ($psText[$iStart] -eq "`n") { $iStart += 1 }
+$iEnd = $psText.IndexOf('"@', $iStart)
+if ($iEnd -lt 0) { throw 'cannot find end of $encSrc here-string' }
+$encSrc = $psText.Substring($iStart, $iEnd - $iStart)
+
+# C# forbids "using" directives after declarations, so fold them into the launcher's.
+$encLines = $encSrc -split "`r?`n"
+$encBody = @($encLines | Where-Object { $_ -notmatch '^\s*using\s+[\w\.]+\s*;\s*$' })
+Write-Host ("encoder: extracted {0} lines from img2lcd_gui.ps1" -f $encBody.Count)
+
+$launcher = Get-Content -LiteralPath $src -Raw -Encoding ASCII
+$combined = $launcher + "`r`n`r`n// ---- LcdFrameEncoder, extracted from tools/img2lcd_gui.ps1 at build time ----`r`n" +
+            ($encBody -join "`r`n") + "`r`n"
+
 $refs = @(
     'System.dll',
     'System.Core.dll',
@@ -41,7 +67,7 @@ $refs = @(
 )
 
 Write-Host ("source : {0}" -f $src)
-Add-Type -TypeDefinition (Get-Content -LiteralPath $src -Raw -Encoding ASCII) `
+Add-Type -TypeDefinition $combined `
          -Language CSharp `
          -OutputAssembly $exe `
          -OutputType ConsoleApplication `
