@@ -19,11 +19,13 @@ $script:frameLevels = 0
 $script:shotLevels = $null   # 上次抓屏选定的量化级别（锁存，避免色调跳动）
 # 抓屏降分辨率放大：>0 表示先缩到 lowResW 宽、再用最近邻放大回 128x160
 $script:lowResW = 0
+# 抖动开关状态（勾选框建好后会再次同步）
+if ('LcdFrameEncoder' -as [type]) { [LcdFrameEncoder]::Dither = $false }
 [System.Windows.Forms.Application]::EnableVisualStyles()
 
 # ---- 会话日志（文件 + 界面）----
 # 卡死时窗口可能不响应，但文件里的最后几行能告诉我们卡在哪一步
-$script:guiBuild = '2026-11-19f'
+$script:guiBuild = '2026-11-19h'
 # 工具自身所在目录：直接用 powershell -File 跑时有 $PSScriptRoot；
 # 被打包程序托管运行（PowerShell SDK runspace）时 $PSScriptRoot 可能为空，退回当前目录。
 $script:toolDir = if ($PSScriptRoot) { $PSScriptRoot } else { (Get-Location).Path }
@@ -65,6 +67,16 @@ using System.Collections.Generic;
 public static class LcdFrameEncoder
 {
     // mode: 0=raw332, 1=rle332, 2=v1 RGB565
+    // 抖动开关：量化前给每个通道加一点 4x4 Bayer 偏移，减轻 RGB332 的色阶断层。
+    // 由界面上的"抖动(提画质)"勾选框设置；代价是相邻像素变化 -> 帧会略变大。
+    public static bool Dither = false;
+    private static readonly int[] BAYER4 = new int[16] {
+         0,  8,  2, 10,
+        12,  4, 14,  6,
+         3, 11,  1,  9,
+        15,  7, 13,  5
+    };
+
     public static byte[] Build(byte[] bgra, int w, int h, int stride, bool compress,
                                double rGain, double bGain)
     {
@@ -122,6 +134,13 @@ public static class LcdFrameEncoder
                     gg = (int)(System.Math.Round(gg / step) * step);
                     bb = (int)(System.Math.Round(bb / step) * step);
                     if (rr > 255) rr = 255; if (gg > 255) gg = 255; if (bb > 255) bb = 255;
+                }
+                if (Dither) {
+                    int dv = BAYER4[((y & 3) << 2) | (x & 3)] - 8;   // -8..7
+                    rr += dv; gg += dv; bb += (dv << 1);
+                    if (rr < 0) rr = 0; else if (rr > 255) rr = 255;
+                    if (gg < 0) gg = 0; else if (gg > 255) gg = 255;
+                    if (bb < 0) bb = 0; else if (bb > 255) bb = 255;
                 }
                 px[y * w + x] = (byte)(((rr >> 5) << 5) | ((gg >> 5) << 2) | (bb >> 6));
             }
@@ -505,6 +524,31 @@ $tbR.Add_Scroll({ $lblRVal.Text = ($tbR.Value / 100.0).ToString('0.00'); if (-no
 $tbB.Add_Scroll({ $lblBVal.Text = ($tbB.Value / 100.0).ToString('0.00'); if (-not $script:playing -and $script:srcImg) { Show-FrameAt 0 } })
 $tbG.Add_Scroll({ $lblGVal.Text = ($tbG.Value / 100.0).ToString('0.00'); if (-not $script:playing -and $script:srcImg) { Show-FrameAt 0 } })
 $tbBright.Add_Scroll({ $lblBrVal.Text = [string]$tbBright.Value; if (-not $script:playing -and $script:srcImg) { Show-FrameAt 0 } })
+
+$tbBright.Add_Scroll({ $lblBrVal.Text = [string]$tbBright.Value; if (-not $script:playing -and $script:srcImg) { Show-FrameAt 0 } })
+
+# 画质 / 帧率 开关（蓝色是显示质量，不属于色彩补偿，但放这里最省地方）
+$chkDither = New-Object System.Windows.Forms.CheckBox
+$chkDither.Text = '抖动（提画质，帧会变大）'
+$chkDither.Location = New-Object System.Drawing.Point(6, 240)
+$chkDither.Size = New-Object System.Drawing.Size(254, 20)
+$chkDither.Checked = $false
+$grpColor.Controls.Add($chkDither)
+
+$chkHalfRes = New-Object System.Windows.Forms.CheckBox
+$chkHalfRes.Text = '半分辨率（提帧率，画面变块状）'
+$chkHalfRes.Location = New-Object System.Drawing.Point(6, 262)
+$chkHalfRes.Size = New-Object System.Drawing.Size(254, 20)
+$chkHalfRes.Checked = $false
+$grpColor.Controls.Add($chkHalfRes)
+
+$chkDither.Add_CheckedChanged({
+    if ('LcdFrameEncoder' -as [type]) { [LcdFrameEncoder]::Dither = [bool]$chkDither.Checked }
+    if (-not $script:playing -and $script:srcImg) { Show-FrameAt 0 }
+})
+$chkHalfRes.Add_CheckedChanged({
+    if (-not $script:playing -and $script:srcImg) { Show-FrameAt 0 }
+})
 
 $chkColor.Add_CheckedChanged({ if (-not $script:playing -and $script:srcImg) { Show-FrameAt 0 } })
 $btnGainReset.Add_Click({
@@ -976,6 +1020,8 @@ function Grab-RegionAndSend {
     } finally {
         $script:frameLevels = 0
         $script:lowResW = 0
+# 抖动开关状态（勾选框建好后会再次同步）
+if ('LcdFrameEncoder' -as [type]) { [LcdFrameEncoder]::Dither = $false }
     }
     # 采样亮度：抓到的如果本来就是暗画面，屏上看着就像"没显示"
     if ($script:convBmp) {
@@ -1027,6 +1073,8 @@ function Start-ContinuousCapture {
     [void](Sync-BoardBaud -Quiet)
     $script:playing = $true
     Set-Busy $true
+    # 连续抓屏期间保持色彩/画质控件可用：每帧都会重新读取参数，边抓边调立即生效
+    try { $grpColor.Enabled = $true } catch { }
     $btnPlay.Enabled = $false
     $btnStop.Enabled = $true
 
@@ -1265,9 +1313,10 @@ function Show-FrameAt {
     } else {
         $script:convBmp = New-ConvertedBitmap -img $script:srcImg -fit $fit
     }
-    if ($script:lowResW -gt 0 -and $script:lowResW -lt $W) {
+    $effLowW = if ($chkHalfRes.Checked) { 64 } else { $script:lowResW }
+    if ($effLowW -gt 0 -and $effLowW -lt $W) {
         # 降分辨率再最近邻放大：画面变"块状"，但相邻像素重复 -> RLE 更省字节
-        $sw = $script:lowResW
+        $sw = $effLowW
         $sh = [int]($sw * $H / $W)
         if ($sh -lt 1) { $sh = 1 }
         $small = New-Object System.Drawing.Bitmap($sw, $sh, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
