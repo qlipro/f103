@@ -22,7 +22,7 @@ $script:lowResW = 0
 
 # ---- 会话日志（文件 + 界面）----
 # 卡死时窗口可能不响应，但文件里的最后几行能告诉我们卡在哪一步
-$script:guiBuild = '2026-11-18e'
+$script:guiBuild = '2026-11-18f'
 # 工具自身所在目录：直接用 powershell -File 跑时有 $PSScriptRoot；
 # 被打包程序托管运行（PowerShell SDK runspace）时 $PSScriptRoot 可能为空，退回当前目录。
 $script:toolDir = if ($PSScriptRoot) { $PSScriptRoot } else { (Get-Location).Path }
@@ -282,7 +282,7 @@ function New-PreviewBitmap {
 
 $form = New-Object System.Windows.Forms.Form
 $form.Text = 'LCD 图片/动图转换发送  (128x160 RGB565)'
-$form.ClientSize = New-Object System.Drawing.Size(660, 716)
+$form.ClientSize = New-Object System.Drawing.Size(660, 756)
 $form.StartPosition = 'CenterScreen'
 $form.AllowDrop = $true
 $form.FormBorderStyle = 'FixedSingle'
@@ -405,7 +405,7 @@ $txtGainB.Add_Leave({ if (-not $script:playing -and $script:srcImg) { Show-Frame
 $grpShot = New-Object System.Windows.Forms.GroupBox
 $grpShot.Text = '屏幕抓取'
 $grpShot.Location = New-Object System.Drawing.Point(14, 638)
-$grpShot.Size = New-Object System.Drawing.Size(266, 68)
+$grpShot.Size = New-Object System.Drawing.Size(266, 90)
 $form.Controls.Add($grpShot)
 
 $lblRegion = New-Object System.Windows.Forms.Label
@@ -436,10 +436,17 @@ $grpShot.Controls.Add($btnPickRect)
 # 用来对比"花屏"是发送时序的问题还是板子本身跟不上。
 $chkLegacy = New-Object System.Windows.Forms.CheckBox
 $chkLegacy.Text = '旧发送（UI 线程分块，遇到花屏可试）'
-$chkLegacy.Location = New-Object System.Drawing.Point(6, 48)
+$chkLegacy.Location = New-Object System.Drawing.Point(6, 50)
 $chkLegacy.Size = New-Object System.Drawing.Size(254, 18)
 $chkLegacy.Checked = $true
 $grpShot.Controls.Add($chkLegacy)
+
+# 连续抓屏：勾上后点"发送"或"框选截图"，按帧间隔循环抓取该区域并连续推送
+$chkCont = New-Object System.Windows.Forms.CheckBox
+$chkCont.Text = '连续抓屏（按帧间隔循环，停止按钮结束）'
+$chkCont.Location = New-Object System.Drawing.Point(6, 70)
+$chkCont.Size = New-Object System.Drawing.Size(254, 18)
+$grpShot.Controls.Add($chkCont)
 $chkLegacy.Add_CheckedChanged({
     $script:useLegacySend = [bool]$chkLegacy.Checked
     Log ("发送方式: " + $(if ($script:useLegacySend) { '旧（UI 线程分块）' } else { 'C# 后台线程' }))
@@ -486,21 +493,21 @@ $form.Controls.Add($grpFit)
 
 $rbFit = New-Object System.Windows.Forms.RadioButton
 $rbFit.Text = '完整(fit)'
-$rbFit.Location = New-Object System.Drawing.Point(12, 26)
-$rbFit.Size = New-Object System.Drawing.Size(90, 24)
+$rbFit.Location = New-Object System.Drawing.Point(10, 26)
+$rbFit.Size = New-Object System.Drawing.Size(76, 24)
 $rbFit.Checked = $true
 $grpFit.Controls.Add($rbFit)
 
 $rbFill = New-Object System.Windows.Forms.RadioButton
 $rbFill.Text = '铺满(fill)'
-$rbFill.Location = New-Object System.Drawing.Point(110, 26)
-$rbFill.Size = New-Object System.Drawing.Size(90, 24)
+$rbFill.Location = New-Object System.Drawing.Point(88, 26)
+$rbFill.Size = New-Object System.Drawing.Size(80, 24)
 $grpFit.Controls.Add($rbFill)
 
 $rbStretch = New-Object System.Windows.Forms.RadioButton
 $rbStretch.Text = '拉伸'
-$rbStretch.Location = New-Object System.Drawing.Point(208, 26)
-$rbStretch.Size = New-Object System.Drawing.Size(90, 24)
+$rbStretch.Location = New-Object System.Drawing.Point(170, 26)
+$rbStretch.Size = New-Object System.Drawing.Size(66, 24)
 $grpFit.Controls.Add($rbStretch)
 
 $grpPort = New-Object System.Windows.Forms.GroupBox
@@ -602,17 +609,17 @@ $grpAnim.Controls.Add($btnStop)
 
 $chkCompress = New-Object System.Windows.Forms.CheckBox
 $chkCompress.Text = '压缩'
-$chkCompress.Location = New-Object System.Drawing.Point(150, 47)
+$chkCompress.Location = New-Object System.Drawing.Point(240, 47)
 $chkCompress.Size = New-Object System.Drawing.Size(90, 24)
 $chkCompress.Checked = $true
 $grpAnim.Controls.Add($chkCompress)
 
 $chkRotate = New-Object System.Windows.Forms.CheckBox
-$chkRotate.Text = '旋转90°(横屏)'
-$chkRotate.Location = New-Object System.Drawing.Point(212, 47)
-$chkRotate.Size = New-Object System.Drawing.Size(120, 24)
+$chkRotate.Text = '旋转90°'
+$chkRotate.Location = New-Object System.Drawing.Point(240, 26)
+$chkRotate.Size = New-Object System.Drawing.Size(92, 24)
 $chkRotate.Add_CheckedChanged({ if (-not $script:playing -and $script:srcImg) { Show-FrameAt 0 } })
-$grpAnim.Controls.Add($chkRotate)
+$grpFit.Controls.Add($chkRotate)
 
 $btnSend = New-Object System.Windows.Forms.Button
 $btnSend.Text = '发送当前帧'
@@ -737,7 +744,7 @@ function Get-ColorGain {
 # 区域框填 "x,y,w,h"（可只写 x,y，表示从该点到屏幕右下角），留空 = 全屏。
 # 抓指定区域 -> 走和"发图"完全同一条管线（缩放 + 色彩补偿 + RGB332/RLE）-> 发送
 function Grab-RegionAndSend {
-    param([int]$rx, [int]$ry, [int]$rw, [int]$rh)
+    param([int]$rx, [int]$ry, [int]$rw, [int]$rh, [switch]$Quiet)
     if ($script:playing) { Log '抓屏: 播放中不能抓'; return }
 
     $sb = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
@@ -828,10 +835,79 @@ function Grab-RegionAndSend {
     if ($script:frame.Length -gt $maxBytes) {
         Log '警告: 这一帧偏大，板子可能收不全（屏不动/花屏）'
     }
+    if ($Quiet) { return }
+    if ($chkCont.Checked) { Start-ContinuousCapture -rx $rx -ry $ry -rw $rw -rh $rh; return }
     Send-CurrentFrame
 }
 
 # 按坐标框发：区域框留空 = 全屏；只写 x,y = 从该点到屏幕右下角
+# 连续抓屏：同一块区域反复抓取并推送，直到点"停止"或关窗。
+# 发送走已验证的 UI 线程分块路径（板子对这个节奏是好的）。
+function Start-ContinuousCapture {
+    param([int]$rx, [int]$ry, [int]$rw, [int]$rh, [switch]$Quiet)
+
+    if (-not $cmbPort.SelectedItem) { Log '提示: 请选择串口'; return }
+    $portName = [string]$cmbPort.SelectedItem
+    $baudRate = Get-BaudRate
+    $gap = 0; [void][int]::TryParse($txtGap.Text, [ref]$gap)
+
+    [void](Sync-BoardBaud -Quiet)
+    $script:playing = $true
+    Set-Busy $true
+    $btnPlay.Enabled = $false
+    $btnStop.Enabled = $true
+
+    $sp = $null
+    $n = 0
+    $tStart = Get-Date
+    $tLog = Get-Date
+    try {
+        $sp = Open-Port $portName $baudRate
+        $script:sp = $sp
+        Log ("连续抓屏开始: ({0},{1}) {2}x{3} -> {4} @ {5}, 间隔 {6} ms" -f $rx, $ry, $rw, $rh, $portName, $baudRate, $gap)
+
+        while ($script:playing -and -not $form.IsDisposed) {
+            Grab-RegionAndSend -rx $rx -ry $ry -rw $rw -rh $rh -Quiet   # 只抓+编码
+            if (-not $script:frame) { break }
+            try {
+                Send-Bytes -sp $sp -bytes $script:frame -baudRate $baudRate -NoDrain
+            } catch {
+                Log ("连续抓屏发送失败: {0}" -f $_.Exception.Message)
+                break
+            }
+            $n++
+            if (((Get-Date) - $tLog).TotalSeconds -ge 2) {
+                $secs = [Math]::Max(0.001, ((Get-Date) - $tStart).TotalSeconds)
+                Log ("连续抓屏: {0} 帧, {1:F1}s, {2:F1} fps" -f $n, $secs, ($n / $secs))
+                $tLog = Get-Date
+            }
+            if ($gap -gt 0) {
+                $t0 = Get-Date
+                while ($script:playing -and ((Get-Date) - $t0).TotalMilliseconds -lt $gap) {
+                    Start-Sleep -Milliseconds 10
+                    [System.Windows.Forms.Application]::DoEvents()
+                }
+            }
+        }
+        Log ("连续抓屏结束: 共 {0} 帧" -f $n)
+    } catch {
+        Log ("连续抓屏中断: {0}" -f $_.Exception.Message)
+    } finally {
+        try {
+            if ($sp) {
+                if ($sp.IsOpen) { try { $sp.BaseStream.Flush() } catch { }; $sp.Close() }
+                $sp.Dispose()
+            }
+        } catch { }
+        $script:sp = $null
+        $script:playing = $false
+        try {
+            if (-not $form.IsDisposed) { $btnStop.Enabled = $false; $btnPlay.Enabled = $true }
+            Set-Busy $false
+        } catch { }
+    }
+}
+
 function Grab-ScreenAndSend {
     if ($script:playing) { Log '抓屏: 播放中不能抓'; return }
     $sb = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
