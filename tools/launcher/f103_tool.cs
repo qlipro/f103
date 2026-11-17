@@ -436,20 +436,55 @@ public static class WinCap
         if (!GetWindowRect(h, out r)) { return null; }
         int w = r.Right - r.Left, hh = r.Bottom - r.Top;
         if (w <= 0 || hh <= 0 || w > 8000 || hh > 8000) { return null; }
-        System.Drawing.Bitmap bmp = new System.Drawing.Bitmap(w, hh, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+
+        // PrintWindow ?????"?"???PW_RENDERFULLCONTENT(2) ?? DWM ?????
+        // ?????? 2 ?????????0/1 ????????????????????
+        uint[] flags = new uint[] { 2u, 0u, 1u };
+        System.Drawing.Bitmap last = null;
+        foreach (uint fl in flags)
+        {
+            System.Drawing.Bitmap bmp = new System.Drawing.Bitmap(w, hh, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+            bool ok = false;
+            try
+            {
+                using (System.Drawing.Graphics g = System.Drawing.Graphics.FromImage(bmp))
+                {
+                    IntPtr hdc = g.GetHdc();
+                    try { ok = PrintWindow(h, hdc, fl); }
+                    finally { g.ReleaseHdc(hdc); }
+                }
+            }
+            catch { ok = false; }
+
+            if (ok && !IsBlack(bmp))
+            {
+                if (last != null) { last.Dispose(); }
+                return bmp;
+            }
+            if (last != null) { last.Dispose(); last = null; }
+            if (!ok) { bmp.Dispose(); }
+            last = ok ? bmp : null;
+        }
+        return last;
+    }
+
+    private static bool IsBlack(System.Drawing.Bitmap bmp)
+    {
         try
         {
-            using (System.Drawing.Graphics g = System.Drawing.Graphics.FromImage(bmp))
+            int stepX = bmp.Width / 16; if (stepX < 1) { stepX = 1; }
+            int stepY = bmp.Height / 16; if (stepY < 1) { stepY = 1; }
+            for (int y = stepY / 2; y < bmp.Height; y += stepY)
             {
-                IntPtr hdc = g.GetHdc();
-                bool ok;
-                try { ok = PrintWindow(h, hdc, 2u); }
-                finally { g.ReleaseHdc(hdc); }
-                if (!ok) { bmp.Dispose(); return null; }
+                for (int x = stepX / 2; x < bmp.Width; x += stepX)
+                {
+                    System.Drawing.Color c = bmp.GetPixel(x, y);
+                    if (c.R > 8 || c.G > 8 || c.B > 8) { return false; }
+                }
             }
-            return bmp;
+            return true;
         }
-        catch { try { bmp.Dispose(); } catch { } return null; }
+        catch { return false; }
     }
 
     public static string WindowTitle(long hwndVal)

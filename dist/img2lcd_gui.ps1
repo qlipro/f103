@@ -22,7 +22,7 @@ $script:lowResW = 0
 
 # ---- 会话日志（文件 + 界面）----
 # 卡死时窗口可能不响应，但文件里的最后几行能告诉我们卡在哪一步
-$script:guiBuild = '2026-11-18t'
+$script:guiBuild = '2026-11-18u'
 # 工具自身所在目录：直接用 powershell -File 跑时有 $PSScriptRoot；
 # 被打包程序托管运行（PowerShell SDK runspace）时 $PSScriptRoot 可能为空，退回当前目录。
 $script:toolDir = if ($PSScriptRoot) { $PSScriptRoot } else { (Get-Location).Path }
@@ -332,7 +332,7 @@ function New-PreviewBitmap {
 
 $form = New-Object System.Windows.Forms.Form
 $form.Text = 'LCD 图片/动图转换发送  (128x160 RGB565)'
-$form.ClientSize = New-Object System.Drawing.Size(660, 782)
+$form.ClientSize = New-Object System.Drawing.Size(660, 778)
 # 布局按 96 DPI 设计；进程是 DPI 感知的，必须让 WinForms 按比例缩放整个布局，
 # 否则在 125% 屏幕上控件按原始像素渲染 -> 文字塞不下（"启用"被截成"后"）。
 
@@ -383,12 +383,12 @@ $form.Controls.Add($lblAnim)
 $lblTip = New-Object System.Windows.Forms.Label
 $lblTip.Text = "使用顺序：`r`n1) 选图/拖图  2) 选缩放  3) 板子进 func>display>`r`n4) 点发送或播放"
 $lblTip.Location = New-Object System.Drawing.Point(14, 428)
-$lblTip.Size = New-Object System.Drawing.Size(270, 66)
+$lblTip.Size = New-Object System.Drawing.Size(270, 46)
 $form.Controls.Add($lblTip)
 
 $chkTop = New-Object System.Windows.Forms.CheckBox
 $chkTop.Text = '窗口置顶'
-$chkTop.Location = New-Object System.Drawing.Point(14, 498)
+$chkTop.Location = New-Object System.Drawing.Point(14, 478)
 $chkTop.Size = New-Object System.Drawing.Size(120, 24)
 $chkTop.Checked = $true
 $chkTop.Add_CheckedChanged({ $form.TopMost = $chkTop.Checked })
@@ -397,7 +397,7 @@ $form.TopMost = $true
 
 $btnExit = New-Object System.Windows.Forms.Button
 $btnExit.Text = '退出'
-$btnExit.Location = New-Object System.Drawing.Point(14, 530)
+$btnExit.Location = New-Object System.Drawing.Point(14, 510)
 $btnExit.Size = New-Object System.Drawing.Size(120, 32)
 $btnExit.Add_Click({ $form.Close() })
 $form.Controls.Add($btnExit)
@@ -405,7 +405,7 @@ $form.Controls.Add($btnExit)
 # ---- 色彩补偿（面板偏冷时用；量化成 RGB332 之前对 R/B 做增益）----
 $grpColor = New-Object System.Windows.Forms.GroupBox
 $grpColor.Text = '色彩补偿（面板偏冷时）'
-$grpColor.Location = New-Object System.Drawing.Point(14, 568)
+$grpColor.Location = New-Object System.Drawing.Point(14, 548)
 $grpColor.Size = New-Object System.Drawing.Size(266, 78)
 $form.Controls.Add($grpColor)
 
@@ -494,8 +494,8 @@ $txtBright.Add_Leave({ if (-not $script:playing -and $script:srcImg) { Show-Fram
 # ---- 屏幕抓取（把电脑屏幕当前画面抓下来，按同样的缩放/量化/发送流程发出去）----
 $grpShot = New-Object System.Windows.Forms.GroupBox
 $grpShot.Text = '屏幕抓取'
-$grpShot.Location = New-Object System.Drawing.Point(14, 654)
-$grpShot.Size = New-Object System.Drawing.Size(266, 112)
+$grpShot.Location = New-Object System.Drawing.Point(14, 634)
+$grpShot.Size = New-Object System.Drawing.Size(266, 136)
 $form.Controls.Add($grpShot)
 
 $lblRegion = New-Object System.Windows.Forms.Label
@@ -545,6 +545,22 @@ $chkHideMe.Location = New-Object System.Drawing.Point(6, 90)
 $chkHideMe.Size = New-Object System.Drawing.Size(254, 18)
 $chkHideMe.Checked = $true
 $grpShot.Controls.Add($chkHideMe)
+
+# 跟随某个窗口：用 PrintWindow 抓它的内容，跟是否被遮挡无关
+$btnPickWin = New-Object System.Windows.Forms.Button
+$btnPickWin.Text = '选窗口…'
+$btnPickWin.Location = New-Object System.Drawing.Point(6, 112)
+$btnPickWin.Size = New-Object System.Drawing.Size(80, 22)
+$grpShot.Controls.Add($btnPickWin)
+
+$chkFollow = New-Object System.Windows.Forms.CheckBox
+$chkFollow.Text = '跟随该窗口(可被遮挡)'
+$chkFollow.Location = New-Object System.Drawing.Point(92, 114)
+$chkFollow.Size = New-Object System.Drawing.Size(168, 18)
+$grpShot.Controls.Add($chkFollow)
+
+$script:followHwnd = 0
+$script:followTitle = '' 
 $chkLegacy.Add_CheckedChanged({
     $script:useLegacySend = [bool]$chkLegacy.Checked
     Log ("发送方式: " + $(if ($script:useLegacySend) { '旧（UI 线程分块）' } else { 'C# 后台线程' }))
@@ -557,6 +573,8 @@ $btnPickRect.Add_Click({
     $txtRegion.Text = "{0},{1},{2},{3}" -f $r.X, $r.Y, $r.Width, $r.Height
     Grab-RegionAndSend -rx $r.X -ry $r.Y -rw $r.Width -rh $r.Height
 })
+
+$btnPickWin.Add_Click({ Select-TargetWindow })
 
 $form.Add_FormClosing({
     # 只发停止信号，绝不在这里 Close/Dispose 串口：
@@ -873,6 +891,17 @@ function Grab-RegionAndSend {
         }
         $hidSelf = $true   # 不管是不是这里隐藏的，抓完都由这里恢复
     }
+    # 跟随窗口模式：PrintWindow 直接把目标窗口渲染到位图，和是否被遮挡无关
+    $followBmp = $null
+    if ($chkFollow.Checked -and $script:followHwnd -gt 0 -and ('WinCap' -as [type])) {
+        $followBmp = [WinCap]::CaptureWindow($script:followHwnd)
+        if ($followBmp) {
+            if (-not $NoLog) { Log ('跟随窗口: {0}  {1}x{2}' -f $script:followTitle, $followBmp.Width, $followBmp.Height) }
+        } else {
+            Log '跟随窗口抓取失败（GPU 加速窗口不支持），改抓屏幕区域'
+        }
+    }
+
     $hctx = if ('F103Dpi' -as [type]) { [F103Dpi]::PushAware() } else { [IntPtr]::Zero }
     try {
         $sb = if ('F103Dpi' -as [type]) { New-Object System.Drawing.Rectangle(0, 0, [F103Dpi]::ScreenW, [F103Dpi]::ScreenH) } else { [System.Windows.Forms.Screen]::PrimaryScreen.Bounds }
@@ -883,18 +912,21 @@ function Grab-RegionAndSend {
         if ($ry + $rh -gt $sb.Height) { $rh = $sb.Height - $ry }
         if ($rw -le 0 -or $rh -le 0) { Log '抓屏: 区域超出屏幕'; return }
     
-        $bmp = New-Object System.Drawing.Bitmap($rw, $rh, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
-        $g = [System.Drawing.Graphics]::FromImage($bmp)
-        try {
-            # CopyFromScreen 没有 6 个 int 的重载，块尺寸必须传 System.Drawing.Size。
-            # 锁屏时会抛异常，只提示，不影响其它功能
-            $g.CopyFromScreen($rx, $ry, 0, 0, (New-Object System.Drawing.Size($rw, $rh)))
-        } catch {
-            Log ("抓屏失败: {0}（屏幕被锁定时抓不了）" -f $_.Exception.Message)
-            $bmp.Dispose()
-            return
-        } finally {
-            $g.Dispose()
+        $bmp = $followBmp
+        if (-not $bmp) {
+            $bmp = New-Object System.Drawing.Bitmap($rw, $rh, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
+            $g = [System.Drawing.Graphics]::FromImage($bmp)
+            try {
+                # CopyFromScreen 没有 6 个 int 的重载，块尺寸必须传 System.Drawing.Size。
+                # 锁屏时会抛异常，只提示，不影响其它功能
+                $g.CopyFromScreen($rx, $ry, 0, 0, (New-Object System.Drawing.Size($rw, $rh)))
+            } catch {
+                Log ("抓屏失败: {0}（屏幕被锁定时抓不了）" -f $_.Exception.Message)
+                $bmp.Dispose()
+                return
+            } finally {
+                $g.Dispose()
+            }
         }
     } finally {
         if ('F103Dpi' -as [type] -and $hctx -ne [IntPtr]::Zero) { [F103Dpi]::PopAware($hctx) }
@@ -1087,6 +1119,47 @@ function Grab-ScreenAndSend {
 }
 
 # 框选截图：冻结整屏 -> 拖一个矩形 -> 返回 Rectangle（Esc/右键取消返回 $null）
+# 从可见窗口里选一个作为"跟随目标"
+function Select-TargetWindow {
+    if (-not ('WinCap' -as [type])) { Log '选窗口: 只支持打包版'; return }
+    $raw = [WinCap]::ListWindows()
+    $items = @()
+    foreach ($ln in ($raw -split "`n")) {
+        $ln = $ln.Trim()
+        if (-not $ln) { continue }
+        $f = $ln -split "`t"
+        if ($f.Count -ge 3) { $items += [pscustomobject]@{ Hwnd = [long]$f[0]; Size = $f[1]; Title = $f[2] } }
+    }
+    if ($items.Count -eq 0) { Log '选窗口: 没找到可见窗口'; return }
+
+    $dlg = New-Object System.Windows.Forms.Form
+    $dlg.Text = '选择要跟随的窗口（PrintWindow，被遮挡也能抓）'
+    $dlg.ClientSize = New-Object System.Drawing.Size(560, 400)
+    $dlg.StartPosition = 'CenterParent'
+    $lb = New-Object System.Windows.Forms.ListBox
+    $lb.Location = New-Object System.Drawing.Point(10, 10)
+    $lb.Size = New-Object System.Drawing.Size(540, 340)
+    foreach ($it in $items) { [void]$lb.Items.Add(('[{0}] {1}' -f $it.Size, $it.Title)) }
+    if ($lb.Items.Count -gt 0) { $lb.SelectedIndex = 0 }
+    $ok = New-Object System.Windows.Forms.Button
+    $ok.Text = '确定'; $ok.Location = New-Object System.Drawing.Point(370, 360); $ok.Size = New-Object System.Drawing.Size(80, 28)
+    $ok.DialogResult = [System.Windows.Forms.DialogResult]::OK
+    $cancel = New-Object System.Windows.Forms.Button
+    $cancel.Text = '取消'; $cancel.Location = New-Object System.Drawing.Point(460, 360); $cancel.Size = New-Object System.Drawing.Size(80, 28)
+    $cancel.DialogResult = [System.Windows.Forms.DialogResult]::Cancel
+    $dlg.Controls.AddRange(@($lb, $ok, $cancel))
+    $dlg.AcceptButton = $ok
+    $dlg.CancelButton = $cancel
+    $res = $dlg.ShowDialog($form)
+    $sel = $lb.SelectedIndex
+    $dlg.Dispose()
+    if ($res -ne [System.Windows.Forms.DialogResult]::OK -or $sel -lt 0) { return }
+    $script:followHwnd = $items[$sel].Hwnd
+    $script:followTitle = $items[$sel].Title
+    $chkFollow.Checked = $true
+    Log ('跟随窗口: {0}  (hwnd={1}, {2})' -f $script:followTitle, $script:followHwnd, $items[$sel].Size)
+}
+
 function Select-ScreenRect {
     # 框选也要物理像素：临时切 DPI 感知，选区窗口设成物理分辨率，鼠标坐标也就是物理坐标
     # 关键：先把本窗口藏起来，再拍"冻结画面"，否则框选时看到的那张图里工具还在，
