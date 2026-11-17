@@ -8,11 +8,16 @@
 
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
+
+# 打包版（f103_tool.exe）里编进了 C# 后台发送器 F103Port：
+# 串口读写全在它的后台线程上，UI 线程零 I/O。
+# 直接 powershell -File 跑脚本时没有这个类型，自动退回同步发送路径。
+$script:hasSender = [bool]('F103Port' -as [type])
 [System.Windows.Forms.Application]::EnableVisualStyles()
 
 # ---- 会话日志（文件 + 界面）----
 # 卡死时窗口可能不响应，但文件里的最后几行能告诉我们卡在哪一步
-$script:guiBuild = '2026-11-17p'
+$script:guiBuild = '2026-11-17q'
 # 工具自身所在目录：直接用 powershell -File 跑时有 $PSScriptRoot；
 # 被打包程序托管运行（PowerShell SDK runspace）时 $PSScriptRoot 可能为空，退回当前目录。
 $script:toolDir = if ($PSScriptRoot) { $PSScriptRoot } else { (Get-Location).Path }
@@ -375,24 +380,36 @@ $grpShot.Size = New-Object System.Drawing.Size(266, 50)
 $form.Controls.Add($grpShot)
 
 $lblRegion = New-Object System.Windows.Forms.Label
-$lblRegion.Text = '区域 x,y,w,h（可空=全屏）'
-$lblRegion.Location = New-Object System.Drawing.Point(6, 14)
+$lblRegion.Text = '区域 x,y,w,h（空=全屏）'
+$lblRegion.Location = New-Object System.Drawing.Point(6, 12)
 $lblRegion.Size = New-Object System.Drawing.Size(230, 18)
 $grpShot.Controls.Add($lblRegion)
 
 $txtRegion = New-Object System.Windows.Forms.TextBox
 $txtRegion.Text = ''
 $txtRegion.Location = New-Object System.Drawing.Point(6, 28)
-$txtRegion.Size = New-Object System.Drawing.Size(110, 20)
+$txtRegion.Size = New-Object System.Drawing.Size(96, 20)
 $grpShot.Controls.Add($txtRegion)
 
 $btnGrab = New-Object System.Windows.Forms.Button
-$btnGrab.Text = '抓屏并发送'
-$btnGrab.Location = New-Object System.Drawing.Point(120, 26)
-$btnGrab.Size = New-Object System.Drawing.Size(136, 22)
+$btnGrab.Text = '发送'
+$btnGrab.Location = New-Object System.Drawing.Point(106, 26)
+$btnGrab.Size = New-Object System.Drawing.Size(64, 22)
 $grpShot.Controls.Add($btnGrab)
 
+$btnPickRect = New-Object System.Windows.Forms.Button
+$btnPickRect.Text = '框选截图…'
+$btnPickRect.Location = New-Object System.Drawing.Point(174, 26)
+$btnPickRect.Size = New-Object System.Drawing.Size(86, 22)
+$grpShot.Controls.Add($btnPickRect)
+
 $btnGrab.Add_Click({ Grab-ScreenAndSend })
+$btnPickRect.Add_Click({
+    $r = Select-ScreenRect
+    if (-not $r) { Log '框选: 已取消'; return }
+    $txtRegion.Text = "{0},{1},{2},{3}" -f $r.X, $r.Y, $r.Width, $r.Height
+    Grab-RegionAndSend -x $r.X -y $r.Y -w $r.Width -h $r.Height
+})
 
 $form.Add_FormClosing({
     # 只发停止信号，绝不在这里 Close/Dispose 串口：
@@ -400,6 +417,7 @@ $form.Add_FormClosing({
     # 播放循环的 finally 再去碰 $sp.IsOpen 就会抛 ObjectDisposedException，
     # 异常从 finally 逃出去弹出被置顶窗口盖住的模态框 -> 窗口再也关不掉。
     $script:playing = $false
+    try { if ($script:hasSender) { [F103Port]::Stop() } } catch { }
     if ($script:sp -and $script:sp.IsOpen) {
         Log '窗口关闭中: 正在停止播放并释放串口...'
     }
@@ -668,27 +686,18 @@ function Get-ColorGain {
 
 # 抓屏幕 -> 走和"发图"完全同一条管线（缩放 + 色彩补偿 + RGB332/RLE）-> 发送
 # 区域框填 "x,y,w,h"（可只写 x,y，表示从该点到屏幕右下角），留空 = 全屏。
-function Grab-ScreenAndSend {
+# 抓指定区域 -> 走和"发图"完全同一条管线（缩放 + 色彩补偿 + RGB332/RLE）-> 发送
+function Grab-RegionAndSend {
+    param([int]$x, [int]$y, [int]$w, [int]$h)
     if ($script:playing) { Log '抓屏: 播放中不能抓'; return }
 
     $sb = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
-
-    # 解析区域
-    $x = 0; $y = 0; $w = $sb.Width; $h = $sb.Height
-    $txt = $txtRegion.Text.Trim()
-    if ($txt) {
-        $nums = @($txt -split ',' | ForEach-Object { if ($_ -match '^\d+$') { [int]$_ } else { 0 } })
-        if ($nums.Count -ge 2) {
-            $x = [Math]::Max(0, $nums[0])
-            $y = [Math]::Max(0, $nums[1])
-            if ($nums.Count -ge 3 -and $nums[2] -gt 0) { $w = $nums[2] } else { $w = $sb.Width - $x }
-            if ($nums.Count -ge 4 -and $nums[3] -gt 0) { $h = $nums[3] } else { $h = $sb.Height - $y }
-            if ($x + $w -gt $sb.Width) { $w = $sb.Width - $x }
-            if ($y + $h -gt $sb.Height) { $h = $sb.Height - $y }
-        }
-        if ($w -le 0 -or $h -le 0) { Log ("抓屏: 区域无效 -> {0}" -f $txt); return }
-    }
-    if ($w -le 0 -or $h -le 0) { Log '抓屏: 屏幕区域无效'; return }
+    if ($w -le 0 -or $h -le 0) { Log '抓屏: 区域无效'; return }
+    if ($x -lt 0) { $x = 0 }
+    if ($y -lt 0) { $y = 0 }
+    if ($x + $w -gt $sb.Width) { $w = $sb.Width - $x }
+    if ($y + $h -gt $sb.Height) { $h = $sb.Height - $y }
+    if ($w -le 0 -or $h -le 0) { Log '抓屏: 区域超出屏幕'; return }
 
     $bmp = New-Object System.Drawing.Bitmap($w, $h, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
     $g = [System.Drawing.Graphics]::FromImage($bmp)
@@ -698,6 +707,7 @@ function Grab-ScreenAndSend {
         $g.CopyFromScreen($x, $y, 0, 0, (New-Object System.Drawing.Size($w, $h)))
     } catch {
         Log ("抓屏失败: {0}（屏幕被锁定时抓不了）" -f $_.Exception.Message)
+        $bmp.Dispose()
         return
     } finally {
         $g.Dispose()
@@ -716,9 +726,118 @@ function Grab-ScreenAndSend {
     Show-FrameAt 0
     Log ("抓屏完成: 编码后 {0} 字节" -f $script:frame.Length)
 
-    # 复用发送路径（含波特率同步）
     Send-CurrentFrame
 }
+
+# 按坐标框发：区域框留空 = 全屏；只写 x,y = 从该点到屏幕右下角
+function Grab-ScreenAndSend {
+    if ($script:playing) { Log '抓屏: 播放中不能抓'; return }
+    $sb = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+    $x = 0; $y = 0; $w = $sb.Width; $h = $sb.Height
+    $txt = $txtRegion.Text.Trim()
+    if ($txt) {
+        $nums = @($txt -split ',' | ForEach-Object { if ($_ -match '^\d+$') { [int]$_ } else { 0 } })
+        if ($nums.Count -ge 2) {
+            $x = $nums[0]; $y = $nums[1]
+            if ($nums.Count -ge 3 -and $nums[2] -gt 0) { $w = $nums[2] } else { $w = $sb.Width - $x }
+            if ($nums.Count -ge 4 -and $nums[3] -gt 0) { $h = $nums[3] } else { $h = $sb.Height - $y }
+        }
+    }
+    Grab-RegionAndSend -x $x -y $y -w $w -h $h
+}
+
+# 框选截图：冻结整屏 -> 拖一个矩形 -> 返回 Rectangle（Esc/右键取消返回 $null）
+function Select-ScreenRect {
+    $sb = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+
+    $shot = New-Object System.Drawing.Bitmap($sb.Width, $sb.Height, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
+    $g = [System.Drawing.Graphics]::FromImage($shot)
+    try {
+        $g.CopyFromScreen(0, 0, 0, 0, (New-Object System.Drawing.Size($sb.Width, $sb.Height)))
+    } catch {
+        Log ("框选失败: {0}（屏幕被锁定时抓不了）" -f $_.Exception.Message)
+        $g.Dispose(); $shot.Dispose(); return $null
+    } finally { $g.Dispose() }
+
+    $sel = New-Object System.Windows.Forms.Form
+    $sel.FormBorderStyle = 'None'
+    $sel.StartPosition = 'Manual'
+    $sel.Bounds = $sb
+    $sel.TopMost = $true
+    $sel.ShowInTaskbar = $false
+    $sel.Cursor = [System.Windows.Forms.Cursors]::Cross
+
+    $script:selStart = $null
+    $script:selRect  = New-Object System.Drawing.Rectangle(0, 0, 0, 0)
+    $script:selOk    = $false
+
+    $sel.Add_Paint({
+        param($s, $e)
+        $e.Graphics.DrawImage($shot, 0, 0)
+        $dark = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(150, 0, 0, 0))
+        $e.Graphics.FillRectangle($dark, 0, 0, $shot.Width, $shot.Height)
+        $dark.Dispose()
+        if ($script:selRect.Width -gt 0 -and $script:selRect.Height -gt 0) {
+            $e.Graphics.DrawImage($shot, $script:selRect, $script:selRect, [System.Drawing.GraphicsUnit]::Pixel)
+            $pen = New-Object System.Drawing.Pen([System.Drawing.Color]::Lime, 2)
+            $e.Graphics.DrawRectangle($pen, $script:selRect)
+            $pen.Dispose()
+            $font = New-Object System.Drawing.Font('Consolas', 12)
+            $label = "{0},{1}  {2}x{3}" -f $script:selRect.X, $script:selRect.Y, $script:selRect.Width, $script:selRect.Height
+            $e.Graphics.DrawString($label, $font, [System.Drawing.Brushes]::Lime, ($script:selRect.X + 6), ($script:selRect.Y + 6))
+            $font.Dispose()
+        } else {
+            $font = New-Object System.Drawing.Font('Microsoft YaHei', 15)
+            $e.Graphics.DrawString('按住左键拖出要发送的区域，Esc 取消', $font, [System.Drawing.Brushes]::White, 60, 60)
+            $font.Dispose()
+        }
+    })
+    $sel.Add_MouseDown({
+        param($s, $e)
+        if ($e.Button -eq [System.Windows.Forms.MouseButtons]::Left) {
+            $script:selStart = $e.Location
+            $script:selRect = New-Object System.Drawing.Rectangle($e.X, $e.Y, 0, 0)
+            $s.Invalidate()
+        } elseif ($e.Button -eq [System.Windows.Forms.MouseButtons]::Right) {
+            $script:selOk = $false
+            $s.Close()
+        }
+    })
+    $sel.Add_MouseMove({
+        param($s, $e)
+        if ($script:selStart) {
+            $x1 = [Math]::Min($script:selStart.X, $e.X)
+            $y1 = [Math]::Min($script:selStart.Y, $e.Y)
+            $script:selRect = New-Object System.Drawing.Rectangle($x1, $y1, [Math]::Abs($e.X - $script:selStart.X), [Math]::Abs($e.Y - $script:selStart.Y))
+            $s.Invalidate()
+        }
+    })
+    $sel.Add_MouseUp({
+        param($s, $e)
+        if ($e.Button -eq [System.Windows.Forms.MouseButtons]::Left -and $script:selStart) {
+            $script:selOk = ($script:selRect.Width -ge 4 -and $script:selRect.Height -ge 4)
+            $s.Close()
+        }
+    })
+    $sel.Add_KeyDown({
+        param($s, $e)
+        if ($e.KeyCode -eq [System.Windows.Forms.Keys]::Escape) { $script:selOk = $false; $s.Close() }
+    })
+
+    # 主窗口是置顶的，先让开，否则会盖住选区窗口
+    $wasTop = $form.TopMost
+    $form.TopMost = $false
+    try { [void]$sel.ShowDialog() } finally {
+        $form.TopMost = $wasTop
+        $sel.Dispose()
+        $shot.Dispose()
+        if (-not $form.IsDisposed) { $form.Activate() }
+    }
+
+    if ($script:selOk) { return $script:selRect }
+    return $null
+}
+
 
 function Show-FrameAt {
     param([int]$index)
@@ -1077,14 +1196,37 @@ function Send-CurrentFrame {
     Set-Busy $true
     $sp = $null
     try {
-        $sp = Open-Port $portName $baudRate
-        $script:sp = $sp
-        Log ("发送 {0} 字节 -> {1} @ {2}" -f $script:frame.Length, $portName, $baudRate)
-        Send-Bytes -sp $sp -bytes $script:frame -baudRate $baudRate
-        Log '发送完成'
+        if ($script:hasSender) {
+            # 打包版：串口读写全在 C# 后台线程，UI 线程不碰端口
+            if (-not [F103Port]::Start($portName, $baudRate, 1000)) {
+                throw ("打开串口失败: " + [F103Port]::LastError)
+            }
+            Log ("发送 {0} 字节 -> {1} @ {2}" -f $script:frame.Length, $portName, $baudRate)
+            $jag = New-Object 'byte[][]' 1
+            $jag[0] = [byte[]]$script:frame
+            [F103Port]::Play($jag, 0, $false)
+            $t0 = Get-Date
+            while (-not $form.IsDisposed -and [F103Port]::Playing -and
+                   ((Get-Date) - $t0).TotalMilliseconds -lt 5000) {
+                [System.Windows.Forms.Application]::DoEvents()
+                Start-Sleep -Milliseconds 5
+            }
+            if ([F103Port]::Playing) { throw '发送超时（5s 未完成）' }
+            $sErr = [F103Port]::LastError
+            if ($sErr) { throw $sErr }
+            Log '发送完成'
+        } else {
+            # 直接跑脚本（没有 F103Port）时的旧路径
+            $sp = Open-Port $portName $baudRate
+            $script:sp = $sp
+            Log ("发送 {0} 字节 -> {1} @ {2}" -f $script:frame.Length, $portName, $baudRate)
+            Send-Bytes -sp $sp -bytes $script:frame -baudRate $baudRate
+            Log '发送完成'
+        }
     } catch {
         Log ("发送失败: {0}" -f $_.Exception.Message)
     } finally {
+        try { if ($script:hasSender) { [F103Port]::Stop() } } catch { }
         try {
             if ($sp) {
                 if ($sp.IsOpen) { $sp.Close() }
@@ -1099,6 +1241,76 @@ function Send-CurrentFrame {
 }
 
 $btnSend.Add_Click({ Send-CurrentFrame })
+
+# 打包版的播放：编码在 UI 线程做（一次性预编码），发送交给 C# 后台线程。
+# UI 线程只做 DoEvents 轮询 + 偶尔重画预览，CPU 占用很低。
+function Play-WithSender {
+    param([string]$portName, [int]$baudRate, [int]$gap)
+
+    $tStart = Get-Date
+    $tLog = Get-Date
+
+    Log ("播放开始: {0} 帧, 间隔 {1} ms, {2} @ {3}（后台线程发送）" -f `
+        $script:frameCount, $gap, $portName, $baudRate)
+
+    # 播放前把整段序列编码一次并缓存：GDI+ 渲染 + RGB332/RLE 编码是每帧最贵的一步
+    if ($script:frameCount -gt 1) {
+        Log ("pre-encoding {0} frames ..." -f $script:frameCount)
+        $playBytes = New-Object 'object[]' $script:frameCount
+        for ($k = 0; $k -lt $script:frameCount; $k++) {
+            if ($form.IsDisposed) { break }
+            Show-FrameAt $k
+            $playBytes[$k] = $script:frame
+        }
+        $tot = 0
+        foreach ($b in $playBytes) { if ($b) { $tot += $b.Length } }
+        Log ("pre-encode done: {0} frames, {1} bytes" -f $script:frameCount, $tot)
+    } else {
+        $playBytes = @($script:frame)
+    }
+
+    if (-not [F103Port]::Start($portName, $baudRate, 1000)) {
+        throw ("打开串口失败: " + [F103Port]::LastError)
+    }
+
+    $jag = New-Object 'byte[][]' $script:frameCount
+    for ($k = 0; $k -lt $script:frameCount; $k++) { $jag[$k] = [byte[]]$playBytes[$k] }
+    $looping = [bool]$chkLoop.Checked
+    [F103Port]::Play($jag, $gap, $looping)
+
+    $lastSent = -1
+    $lastPreview = Get-Date
+    while ($script:playing -and -not $form.IsDisposed -and [F103Port]::Playing) {
+        [System.Windows.Forms.Application]::DoEvents()
+        Start-Sleep -Milliseconds 40
+
+        $sent = [F103Port]::FramesSent
+        if ($sent -ne $lastSent) {
+            $lastSent = $sent
+            $den = [Math]::Max(1, $script:frameCount)
+            if (-not $form.IsDisposed) {
+                $pct = if ($looping) { 100.0 * ($sent % $den) / $den } else { 100.0 * $sent / $den }
+                $progress.Value = [int][Math]::Min(100, [Math]::Max(0, $pct))
+            }
+            # 预览每 400ms 跟一次（每帧重画太费 GDI+）
+            if (((Get-Date) - $lastPreview).TotalMilliseconds -ge 400) {
+                Show-FrameAt ([int]($sent % $den))
+                $lastPreview = Get-Date
+            }
+        }
+        if (((Get-Date) - $tLog).TotalSeconds -ge 2) {
+            $secs = [Math]::Max(0.001, ((Get-Date) - $tStart).TotalSeconds)
+            Log ("playing: {0} frames, {1:F1}s, {2:F1} fps (stop / close window to break)" -f $sent, $secs, ($sent / $secs))
+            $tLog = Get-Date
+        }
+        $err = [F103Port]::LastError
+        if ($err) { throw $err }
+    }
+
+    $secs = [Math]::Max(0.001, ((Get-Date) - $tStart).TotalSeconds)
+    $n = [F103Port]::FramesSent
+    Log ("播放结束: 共 {0} 帧, {1:F1}s, {2:F1} fps" -f $n, $secs, ($n / $secs))
+}
 
 $btnPlay.Add_Click({
     if (-not $script:srcImg) { return }
@@ -1118,6 +1330,26 @@ $btnPlay.Add_Click({
     Set-Busy $true
     $btnPlay.Enabled = $false
     $btnStop.Enabled = $true
+
+    # 打包版（dist\f103_tool.exe 里有 F103Port）：走后台线程发送，UI 完全不碰串口
+    if ($script:hasSender) {
+        try {
+            Play-WithSender -portName $portName -baudRate $baudRate -gap $gap
+        } catch {
+            Log ("播放中断: {0}" -f $_.Exception.Message)
+        } finally {
+            try { [F103Port]::Stop() } catch { }
+            $script:playing = $false
+            try {
+                if (-not $form.IsDisposed) {
+                    $btnStop.Enabled = $false
+                    $btnPlay.Enabled = $true
+                }
+                Set-Busy $false
+            } catch { }
+        }
+        return
+    }
 
     $sp = $null
     try {
@@ -1223,6 +1455,7 @@ $btnPlay.Add_Click({
 
 $btnStop.Add_Click({
     $script:playing = $false
+    try { if ($script:hasSender) { [F103Port]::StopPlay() } } catch { }
     Log '停止请求...'
 })
 

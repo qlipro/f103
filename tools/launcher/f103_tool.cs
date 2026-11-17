@@ -18,10 +18,154 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.IO.Ports;
 using System.Management.Automation;
 using System.Management.Automation.Runspaces;
 using System.Reflection;
 using System.Runtime.InteropServices;
+using System.Threading;
+
+// ---------------------------------------------------------------------------
+// F103Port - serial sender that owns its own thread.
+//
+// The PowerShell script is single threaded, so doing the UART writes there
+// always costs UI responsiveness (or frame rate, if it yields). Here the whole
+// send path lives on a background thread: the script only calls Play()/Stop()
+// and polls FramesSent, so the UI thread never touches the serial port.
+//
+//   Start(port, baud, timeout)  open the port and start the worker
+//   Play(frames, gapMs, loop)   worker sends the frames back to back
+//   StopPlay()                  stop looping but keep the port open
+//   Stop()                      stop the worker and close the port
+//   FramesSent / Playing / LastError / IsOpen    status for the UI
+// ---------------------------------------------------------------------------
+public static class F103Port
+{
+    private static Thread _thread;
+    private static SerialPort _sp;
+    private static volatile bool _quit;
+    private static volatile string _err = "";
+    private static int _framesSent;
+    private static volatile bool _playing;
+    private static byte[][] _list;
+    private static int _gapMs;
+    private static volatile bool _loop;
+    private static readonly object _lock = new object();
+
+    public static int FramesSent
+    {
+        get { return Interlocked.CompareExchange(ref _framesSent, 0, 0); }
+    }
+    public static string LastError { get { return _err; } }
+    public static bool Playing { get { return _playing; } }
+    public static bool IsOpen { get { try { return _sp != null && _sp.IsOpen; } catch { return false; } } }
+
+    public static bool Start(string portName, int baud, int timeoutMs)
+    {
+        Stop();
+        _err = "";
+        try
+        {
+            SerialPort sp = new SerialPort(portName, baud, Parity.None, 8, StopBits.One);
+            sp.WriteTimeout = timeoutMs;
+            sp.Open();
+            _sp = sp;
+        }
+        catch (Exception ex)
+        {
+            _err = ex.Message;
+            try { if (_sp != null) _sp.Dispose(); } catch { }
+            _sp = null;
+            return false;
+        }
+        Interlocked.Exchange(ref _framesSent, 0);
+        lock (_lock) { _list = null; _loop = false; _gapMs = 0; _playing = false; }
+        _quit = false;
+        _thread = new Thread(Worker);
+        _thread.IsBackground = true;
+        _thread.Name = "f103-sender";
+        _thread.Start();
+        return true;
+    }
+
+    public static void Play(byte[][] frames, int gapMs, bool loop)
+    {
+        if (frames == null || frames.Length == 0) { return; }
+        lock (_lock)
+        {
+            _list = frames;
+            _gapMs = gapMs < 0 ? 0 : gapMs;
+            _loop = loop;
+            _playing = true;
+        }
+    }
+
+    public static void StopPlay()
+    {
+        lock (_lock) { _playing = false; _list = null; }
+    }
+
+    public static void Stop()
+    {
+        _quit = true;
+        _playing = false;
+        Thread t = _thread;
+        _thread = null;
+        if (t != null)
+        {
+            try { t.Join(1500); } catch { }
+        }
+        try { if (_sp != null) { if (_sp.IsOpen) { _sp.Close(); } _sp.Dispose(); } } catch { }
+        _sp = null;
+        lock (_lock) { _list = null; }
+    }
+
+    private static void Worker()
+    {
+        try
+        {
+            while (!_quit)
+            {
+                byte[][] list;
+                int gap;
+                bool loop;
+                bool playing;
+                lock (_lock) { list = _list; gap = _gapMs; loop = _loop; playing = _playing; }
+
+                if (!playing || list == null)
+                {
+                    Thread.Sleep(10);
+                    continue;
+                }
+
+                foreach (byte[] frame in list)
+                {
+                    if (_quit) { return; }
+                    lock (_lock) { if (!_playing) { return; } }
+                    _sp.Write(frame, 0, frame.Length);
+                    Interlocked.Increment(ref _framesSent);
+                    if (gap > 0)
+                    {
+                        int left = gap;
+                        while (left > 0 && !_quit)
+                        {
+                            int slice = left > 10 ? 10 : left;
+                            Thread.Sleep(slice);
+                            left -= slice;
+                        }
+                    }
+                }
+
+                if (!loop) { lock (_lock) { _playing = false; } }
+            }
+        }
+        catch (Exception ex)
+        {
+            _err = ex.Message;
+            _playing = false;
+        }
+    }
+}
 
 public static class F103ToolLauncher
 {
