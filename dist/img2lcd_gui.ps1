@@ -22,7 +22,7 @@ $script:lowResW = 0
 
 # ---- 会话日志（文件 + 界面）----
 # 卡死时窗口可能不响应，但文件里的最后几行能告诉我们卡在哪一步
-$script:guiBuild = '2026-11-18a'
+$script:guiBuild = '2026-11-18c'
 # 工具自身所在目录：直接用 powershell -File 跑时有 $PSScriptRoot；
 # 被打包程序托管运行（PowerShell SDK runspace）时 $PSScriptRoot 可能为空，退回当前目录。
 $script:toolDir = if ($PSScriptRoot) { $PSScriptRoot } else { (Get-Location).Path }
@@ -286,6 +286,9 @@ $form.FormBorderStyle = 'FixedSingle'
 $form.MaximizeBox = $false
 $form.ShowInTaskbar = $true
 $form.Add_Shown({
+    # DPI 感知后这里应是物理分辨率（1920x1080）；若还是 1536x864 说明 DPI 没生效
+    $sbNow = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+    Log ("屏幕尺寸: {0}x{1}（DPI 感知；抓屏按这个范围）" -f $sbNow.Width, $sbNow.Height)
     $form.Activate()
     $form.BringToFront()
 })
@@ -845,7 +848,9 @@ function Select-ScreenRect {
         $g.Dispose(); $shot.Dispose(); return $null
     } finally { $g.Dispose() }
 
-    $sel = New-Object System.Windows.Forms.Form
+    # 双缓冲窗体：拖动框选时不再重绘整张背景，避免闪屏
+    $selCls = if ('F103BufferedForm' -as [type]) { 'F103BufferedForm' } else { 'System.Windows.Forms.Form' }
+    $sel = New-Object $selCls
     $sel.FormBorderStyle = 'None'
     $sel.StartPosition = 'Manual'
     $sel.Bounds = $sb

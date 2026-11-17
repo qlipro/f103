@@ -245,6 +245,11 @@ public static class F103ToolLauncher
     [STAThread]
     public static int Main(string[] args)
     {
+        // ?? DPI ????? 125% ????????? 1536x864???????
+        // CopyFromScreen ????????????????"?????????"?
+        // ??????????????
+        F103Dpi.MakeAware();
+
         bool selftest = args.Length > 0 &&
                         string.Equals(args[0], "--selftest", StringComparison.OrdinalIgnoreCase);
 
@@ -323,5 +328,43 @@ public static class F103ToolLauncher
             }
             return 1;
         }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Helpers for the PowerShell UI.
+// ---------------------------------------------------------------------------
+
+// DPI unaware processes see a virtualised screen (1536x864 for a 1920x1080
+// panel at 125%), so CopyFromScreen only grabs a crop of the real screen -
+// which looks like "the picker zoomed into a corner".
+public static class F103Dpi
+{
+    [DllImport("user32.dll")] private static extern bool SetProcessDPIAware();
+    [DllImport("user32.dll")] private static extern int GetSystemMetrics(int i);
+    private static bool _done;
+
+    public static void MakeAware()
+    {
+        if (_done) { return; }
+        _done = true;
+        try { SetProcessDPIAware(); } catch { }
+    }
+
+    public static int ScreenW { get { return GetSystemMetrics(0); } }
+    public static int ScreenH { get { return GetSystemMetrics(1); } }
+}
+
+// The screen picker repaints on every mouse move and flickers badly with a
+// plain Form; this one is double buffered.
+public class F103BufferedForm : System.Windows.Forms.Form
+{
+    public F103BufferedForm()
+    {
+        this.DoubleBuffered = true;
+        this.SetStyle(System.Windows.Forms.ControlStyles.OptimizedDoubleBuffer |
+                      System.Windows.Forms.ControlStyles.AllPaintingInWmPaint |
+                      System.Windows.Forms.ControlStyles.UserPaint, true);
+        this.UpdateStyles();
     }
 }
