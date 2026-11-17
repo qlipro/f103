@@ -20,7 +20,7 @@ $script:frameLevels = 0
 
 # ---- 会话日志（文件 + 界面）----
 # 卡死时窗口可能不响应，但文件里的最后几行能告诉我们卡在哪一步
-$script:guiBuild = '2026-11-17u'
+$script:guiBuild = '2026-11-17v'
 # 工具自身所在目录：直接用 powershell -File 跑时有 $PSScriptRoot；
 # 被打包程序托管运行（PowerShell SDK runspace）时 $PSScriptRoot 可能为空，退回当前目录。
 $script:toolDir = if ($PSScriptRoot) { $PSScriptRoot } else { (Get-Location).Path }
@@ -757,10 +757,33 @@ function Grab-RegionAndSend {
     $script:frameDelays = @(0)
     $lblAnim.Text = '屏幕抓取'
 
-    # 抓屏内容色阶多，RLE 压不动：编码前把每通道量化到 4 级，帧明显变小
-    $script:frameLevels = 4
-    try { Show-FrameAt 0 } finally { $script:frameLevels = 0 }
-    Log ("抓屏完成: 编码后 {0} 字节（含 4 级量化）" -f $script:frame.Length)
+    # 抓屏内容色阶多，RLE 压不动，帧可能大到板子收不下（收不下 -> 帧填不满 ->
+    # 板子一直等，表现为"屏不动"，之后还会卡住直到重进 display>）。
+    # 这里按波特率估一个安全上限，超了就一级级加重量化，直到能收下。
+    $baudNow = Get-BaudRate
+    $maxBytes = [int](7000 * $baudNow / 2000000)   # 2M 约 7KB，1.5M 约 5.2KB
+    $usedLevels = 0
+    $script:frameLevels = 0
+    try {
+        Show-FrameAt 0
+        foreach ($lv in 4, 3, 2) {
+            if ($script:frame.Length -le $maxBytes) { break }
+            $script:frameLevels = $lv
+            Show-FrameAt 0
+            $usedLevels = $lv
+        }
+    } finally {
+        $script:frameLevels = 0
+    }
+    Log ("抓屏完成: 编码后 {0} 字节（量化 {1} 级，上限约 {2} B）" -f $script:frame.Length, $usedLevels, $maxBytes)
+    if ($script:frame.Length -gt $maxBytes * 1.4) {
+        Log ("放弃发送: {0} B 远超安全上限 {1} B，发了也收不全，还会把板子卡住（需重进 display> 才能恢复）" -f $script:frame.Length, $maxBytes)
+        Log '建议: 框选更小的区域（只框你要显示的部分），或先把波特率降一档'
+        return
+    }
+    if ($script:frame.Length -gt $maxBytes) {
+        Log '警告: 这一帧偏大，板子可能收不全（屏不动/花屏）'
+    }
 
     Send-CurrentFrame
 }
@@ -1238,6 +1261,10 @@ function Send-CurrentFrame {
                 throw ("打开串口失败: " + [F103Port]::LastError)
             }
             Log ("发送 {0} 字节 -> {1} @ {2}" -f $script:frame.Length, $portName, $baudRate)
+        $limitWarn = [int](7000 * $baudRate / 2000000)
+        if ($script:frame.Length -gt $limitWarn) {
+            Log ("警告: 帧 {0} B 超过安全上限约 {1} B，板子可能收不全" -f $script:frame.Length, $limitWarn)
+        }
             $jag = New-Object 'byte[][]' 1
             $jag[0] = [byte[]]$script:frame
             [F103Port]::Play($jag, 0, $false, [int]($baudRate * 0.075))
@@ -1256,6 +1283,10 @@ function Send-CurrentFrame {
             $sp = Open-Port $portName $baudRate
             $script:sp = $sp
             Log ("发送 {0} 字节 -> {1} @ {2}" -f $script:frame.Length, $portName, $baudRate)
+        $limitWarn = [int](7000 * $baudRate / 2000000)
+        if ($script:frame.Length -gt $limitWarn) {
+            Log ("警告: 帧 {0} B 超过安全上限约 {1} B，板子可能收不全" -f $script:frame.Length, $limitWarn)
+        }
             Send-Bytes -sp $sp -bytes $script:frame -baudRate $baudRate
             Log '发送完成'
         }
