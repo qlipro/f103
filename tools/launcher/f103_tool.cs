@@ -113,9 +113,23 @@ public static class F103Port
         _thread = null;
         if (t != null)
         {
-            try { t.Join(1500); } catch { }
+            try { t.Join(2000); } catch { }
         }
-        try { if (_sp != null) { if (_sp.IsOpen) { _sp.Close(); } _sp.Dispose(); } } catch { }
+        try
+        {
+            if (_sp != null)
+            {
+                if (_sp.IsOpen)
+                {
+                    // 关键：关端口前必须等驱动把缓冲里的数据真正发出去，
+                    // 否则最后一帧会被截断（图显示不完整/花屏）。
+                    try { _sp.BaseStream.Flush(); } catch { }
+                    _sp.Close();
+                }
+                _sp.Dispose();
+            }
+        }
+        catch { }
         _sp = null;
         lock (_lock) { _list = null; }
     }

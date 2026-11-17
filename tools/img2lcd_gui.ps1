@@ -17,7 +17,7 @@ $script:hasSender = [bool]('F103Port' -as [type])
 
 # ---- 会话日志（文件 + 界面）----
 # 卡死时窗口可能不响应，但文件里的最后几行能告诉我们卡在哪一步
-$script:guiBuild = '2026-11-17q'
+$script:guiBuild = '2026-11-17r'
 # 工具自身所在目录：直接用 powershell -File 跑时有 $PSScriptRoot；
 # 被打包程序托管运行（PowerShell SDK runspace）时 $PSScriptRoot 可能为空，退回当前目录。
 $script:toolDir = if ($PSScriptRoot) { $PSScriptRoot } else { (Get-Location).Path }
@@ -1276,6 +1276,15 @@ function Play-WithSender {
     $jag = New-Object 'byte[][]' $script:frameCount
     for ($k = 0; $k -lt $script:frameCount; $k++) { $jag[$k] = [byte[]]$playBytes[$k] }
     $looping = [bool]$chkLoop.Checked
+
+    # 链路理论上限：平均帧大小 * 10bit / 波特率。用来区分"工具慢"还是"链路/板子受限"。
+    $sumB = 0
+    for ($k = 0; $k -lt $script:frameCount; $k++) { if ($jag[$k]) { $sumB += $jag[$k].Length } }
+    $avgB = if ($script:frameCount -gt 0) { $sumB / $script:frameCount } else { 0 }
+    $wireMs = if ($baudRate -gt 0) { $avgB * 10.0 * 1000 / $baudRate } else { 0 }
+    $theoFps = if (($wireMs + $gap) -gt 0) { 1000.0 / ($wireMs + $gap) } else { 0 }
+    Log ("链路预算: 平均 {0:N0} B/帧, 线路 {1:N1} ms, 理论上限 ~{2:N1} fps @ {3}" -f $avgB, $wireMs, $theoFps, $baudRate)
+
     [F103Port]::Play($jag, $gap, $looping)
 
     $lastSent = -1
@@ -1300,7 +1309,7 @@ function Play-WithSender {
         }
         if (((Get-Date) - $tLog).TotalSeconds -ge 2) {
             $secs = [Math]::Max(0.001, ((Get-Date) - $tStart).TotalSeconds)
-            Log ("playing: {0} frames, {1:F1}s, {2:F1} fps (stop / close window to break)" -f $sent, $secs, ($sent / $secs))
+            Log ("playing: {0} frames, {1:F1}s, {2:F1} fps (链路理论上限 ~{3:F1} fps)" -f $sent, $secs, ($sent / $secs), $theoFps)
             $tLog = Get-Date
         }
         $err = [F103Port]::LastError
