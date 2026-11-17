@@ -22,7 +22,7 @@ $script:lowResW = 0
 
 # ---- 会话日志（文件 + 界面）----
 # 卡死时窗口可能不响应，但文件里的最后几行能告诉我们卡在哪一步
-$script:guiBuild = '2026-11-18h'
+$script:guiBuild = '2026-11-18i'
 # 工具自身所在目录：直接用 powershell -File 跑时有 $PSScriptRoot；
 # 被打包程序托管运行（PowerShell SDK runspace）时 $PSScriptRoot 可能为空，退回当前目录。
 $script:toolDir = if ($PSScriptRoot) { $PSScriptRoot } else { (Get-Location).Path }
@@ -744,7 +744,7 @@ function Get-ColorGain {
 # 区域框填 "x,y,w,h"（可只写 x,y，表示从该点到屏幕右下角），留空 = 全屏。
 # 抓指定区域 -> 走和"发图"完全同一条管线（缩放 + 色彩补偿 + RGB332/RLE）-> 发送
 function Grab-RegionAndSend {
-    param([int]$rx, [int]$ry, [int]$rw, [int]$rh, [switch]$Quiet, [switch]$AllowDuringPlay, [switch]$NoLog)
+    param([int]$rx, [int]$ry, [int]$rw, [int]$rh, [switch]$Quiet, [switch]$AllowDuringPlay, [switch]$NoLog, [int]$MaxBytes = 0)
     # 连续抓屏内部会把 playing 置真（为了复用"停止"按钮），此时必须放行；
     # 手动点按钮时仍然禁止在播放中抓屏，避免和播放抢串口。
     if ($script:playing -and -not $AllowDuringPlay) { Log '抓屏: 播放中不能抓'; return }
@@ -788,7 +788,9 @@ function Grab-RegionAndSend {
     # 安全上限：之前取 7KB 是按"帧太大被拒"的假设定的，后来实测证明那个假设错了
     # （动图平均 16036 B/帧在 2M 下正常播放，抓屏失败的真正原因是帧头 219x152）。
     # 现按实测放宽到 14KB（2M），质量阶梯因此很少需要降质。
-    $maxBytes = [int](14000 * $baudNow / 2000000)   # 2M 约 14KB，1.5M 约 10.5KB
+    # 单次抓屏允许 14KB（2M）；连续抓屏由调用方传 -MaxBytes 收紧到 8KB，
+    # 保证速率不会顶到链路极限（8KB x 13fps 约 104 KB/s，远低于 150 KB/s 上限）。
+    $maxBytes = if ($MaxBytes -gt 0) { $MaxBytes } else { [int](14000 * $baudNow / 2000000) }
 
     # 质量阶梯：先保画质，装不下再逐级加重量化，最后才降分辨率（缩到 64/48/32 宽再放大）。
     # 屏幕内容的色阶太多，RLE 压不动，单帧能到 17KB；而板子 2M 下大约只能收 7KB，
@@ -870,7 +872,9 @@ function Start-ContinuousCapture {
 
         while ($script:playing -and -not $form.IsDisposed) {
             $tFrame = Get-Date
-            Grab-RegionAndSend -rx $rx -ry $ry -rw $rw -rh $rh -Quiet -AllowDuringPlay -NoLog   # 只抓+编码
+            Grab-RegionAndSend -rx $rx -ry $ry -rw $rw -rh $rh -Quiet -AllowDuringPlay -NoLog `
+                -MaxBytes ([int](8000 * $baudRate / 2000000))   # 连续抓屏硬顶 8KB/帧
+            # 只抓+编码
             if (-not $script:frame) { break }
             try {
                 Send-Bytes -sp $sp -bytes $script:frame -baudRate $baudRate -NoDrain
@@ -891,7 +895,7 @@ function Start-ContinuousCapture {
             }
             if (((Get-Date) - $tLog).TotalSeconds -ge 2) {
                 $secs = [Math]::Max(0.001, ((Get-Date) - $tStart).TotalSeconds)
-                Log ("连续抓屏: {0} 帧, {1:F1}s, {2:F1} fps" -f $n, $secs, ($n / $secs))
+                Log ("连续抓屏: {0} 帧, {1:F1}s, {2:F1} fps, {3:N0} B/帧, {4:N0} KB/s" -f $n, $secs, ($n / $secs), $script:frame.Length, ($script:frame.Length * $n / 1024.0 / $secs))
                 $tLog = Get-Date
             }
             if ($gap -gt 0) {
