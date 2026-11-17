@@ -5,6 +5,9 @@
  * ----------------
  * 进入方式：命令模式 func>display>（掩码 0x53）
  * 退出方式：按键点按（主循环里检测）
+ * 空闲返回：串口连续 5 分钟没有新字节（从进入时刻或最后一个字节算起），
+ *          清掉画面回到本模式默认提示（黑底 + DISPLAY MODE），仍留在展示模式
+ *          继续等数据；按键退出逻辑不变。
  *
  * 串口协议（USART2，8N1，展示模式下自动切到 921600，退出恢复 115200）
  *
@@ -107,7 +110,9 @@ static uint16_t rx_last_head = 0;
 
 static uint8_t  disp_active = 0;
 static uint8_t  streaming   = 0;
+static uint8_t  at_default  = 1;   /* 当前屏幕是否就是默认提示画面（避免重复清屏闪一下） */
 static uint32_t last_frame_ms = 0;       /* 半帧超时用：最后一次收到字节的时刻 */
+static uint32_t last_rx_ms    = 0;       /* 空闲返回用：最后一次收到串口字节的时刻 */
 static uint8_t  hdr[DISP_HDR_LEN];
 static uint8_t  hdr_len     = 0;
 static uint16_t img_w       = 0;
@@ -562,6 +567,14 @@ uint8_t Display_IsActive(void)
     return disp_active;
 }
 
+/* 展示模式的默认画面内容（黑底由调用方清）。进入时和空闲返回时共用。 */
+static void display_hint(void)
+{
+    LCD_ShowString(28, 58, "DISPLAY MODE", WHITE, &afont8x6);
+    LCD_ShowString(19, 74, "waiting data...", GRAY1, &afont8x6);
+    LCD_ShowString(25, 90, "press to exit", CYAN, &afont8x6);
+}
+
 void Display_Enter(void)
 {
     disp_active = 1;
@@ -575,6 +588,9 @@ void Display_Enter(void)
     pend_px = 0;
     out_w = 0;
     out_r = 0;
+    last_frame_ms = 0;
+    last_rx_ms = HAL_GetTick();      /* 进入即默认状态：从这一刻开始算空闲时间 */
+    at_default = 1;
 #if DISP_BAND_ROWS > 0
     band_fill = 0;
     band_p = band_buf;
@@ -606,9 +622,7 @@ void Display_Enter(void)
     rx_dma_init();
     rx_flush_sync();
 #endif
-    LCD_ShowString(28, 58, "DISPLAY MODE", WHITE, &afont8x6);
-    LCD_ShowString(19, 74, "waiting data...", GRAY1, &afont8x6);
-    LCD_ShowString(25, 90, "press to exit", CYAN, &afont8x6);
+    display_hint();
 }
 
 void Display_Exit(void)
@@ -679,6 +693,12 @@ void Display_Poll(void)
     rx_update();
     rx_line_errors();
 
+    /* 记录最后一次"真的收到串口字节"的时刻（空闲返回用） */
+    if (rx_count() > 0) {
+        last_rx_ms = HAL_GetTick();
+        at_default = 0;              /* 来数据了：屏幕不再是默认画面 */
+    }
+
     /* 半帧超时：万一只收到半截帧（拔线、工具崩、发送被打断），板子会一直等后续像素，
      * 之后所有正常帧都被当成这帧的像素吞掉（表现为"屏不动"）。
      * 300ms 收不到新字节就丢弃当前帧，回到找帧头状态。 */
@@ -702,6 +722,39 @@ void Display_Poll(void)
         }
     } else {
         last_frame_ms = 0;
+    }
+
+    /* 空闲返回：串口连续 5 分钟没有新字节（工具没开 / 线没插 / 发送停止），
+     * 清掉收帧状态并回到本模式的默认画面（黑底 + 提示），仍留在展示模式等数据。
+     * 进入时 last_rx_ms 已置为当前时刻；若一直没数据，屏幕本来就是默认画面
+     * （at_default=1），不重复清屏。返回后 last_rx_ms=0、at_default=1，
+     * 等下一个字节重新计时。 */
+    if (!at_default && last_rx_ms != 0 && (HAL_GetTick() - last_rx_ms) > 300000u) {
+        uint32_t guard = 0;
+
+        streaming = 0;
+        hdr_len = 0;
+        left_bytes = 0;
+        done_px = 0;
+        frame_done = 0;
+        rle_state = 0;
+        run_left = 0;
+        pend_px = 0;
+        out_w = 0;
+        out_r = 0;
+        last_frame_ms = 0;
+        last_rx_ms = 0;
+        at_default = 1;
+#if DISP_BAND_ROWS > 0
+        band_fill = 0;
+        band_p = band_buf;
+#endif
+        while (!spi_ready() && ++guard < 2000000u) {
+        }
+        CS_SET1();
+        LCD_Clear(BLACK);
+        display_hint();
+        return;
     }
 
     if (!streaming) {
