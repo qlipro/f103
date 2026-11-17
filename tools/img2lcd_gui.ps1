@@ -22,7 +22,7 @@ $script:lowResW = 0
 
 # ---- 会话日志（文件 + 界面）----
 # 卡死时窗口可能不响应，但文件里的最后几行能告诉我们卡在哪一步
-$script:guiBuild = '2026-11-18s'
+$script:guiBuild = '2026-11-18t'
 # 工具自身所在目录：直接用 powershell -File 跑时有 $PSScriptRoot；
 # 被打包程序托管运行（PowerShell SDK runspace）时 $PSScriptRoot 可能为空，退回当前目录。
 $script:toolDir = if ($PSScriptRoot) { $PSScriptRoot } else { (Get-Location).Path }
@@ -865,14 +865,14 @@ function Grab-RegionAndSend {
 
     # 抓屏时把本窗口藏起来（否则会把自己拍进画面）；连续抓屏模式由外层统一处理
     $hidSelf = $false
-    if (-not $AllowDuringPlay -and $chkHideMe.Checked -and $form.Visible) {
-        $form.Hide()
-        $hidSelf = $true
-        Start-Sleep -Milliseconds 120
-        [System.Windows.Forms.Application]::DoEvents()
+    if (-not $AllowDuringPlay -and $chkHideMe.Checked) {
+        if ($form.Visible) {
+            $form.Hide()
+            Start-Sleep -Milliseconds 120
+            [System.Windows.Forms.Application]::DoEvents()
+        }
+        $hidSelf = $true   # 不管是不是这里隐藏的，抓完都由这里恢复
     }
-
-    # 抓屏要物理像素：临时把当前线程切 DPI 感知，抓完立刻恢复
     $hctx = if ('F103Dpi' -as [type]) { [F103Dpi]::PushAware() } else { [IntPtr]::Zero }
     try {
         $sb = if ('F103Dpi' -as [type]) { New-Object System.Drawing.Rectangle(0, 0, [F103Dpi]::ScreenW, [F103Dpi]::ScreenH) } else { [System.Windows.Forms.Screen]::PrimaryScreen.Bounds }
