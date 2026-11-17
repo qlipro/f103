@@ -22,7 +22,7 @@ $script:lowResW = 0
 
 # ---- 会话日志（文件 + 界面）----
 # 卡死时窗口可能不响应，但文件里的最后几行能告诉我们卡在哪一步
-$script:guiBuild = '2026-11-17z'
+$script:guiBuild = '2026-11-18a'
 # 工具自身所在目录：直接用 powershell -File 跑时有 $PSScriptRoot；
 # 被打包程序托管运行（PowerShell SDK runspace）时 $PSScriptRoot 可能为空，退回当前目录。
 $script:toolDir = if ($PSScriptRoot) { $PSScriptRoot } else { (Get-Location).Path }
@@ -444,7 +444,7 @@ $btnPickRect.Add_Click({
     $r = Select-ScreenRect
     if (-not $r) { Log '框选: 已取消'; return }
     $txtRegion.Text = "{0},{1},{2},{3}" -f $r.X, $r.Y, $r.Width, $r.Height
-    Grab-RegionAndSend -x $r.X -y $r.Y -w $r.Width -h $r.Height
+    Grab-RegionAndSend -rx $r.X -ry $r.Y -rw $r.Width -rh $r.Height
 })
 
 $form.Add_FormClosing({
@@ -724,23 +724,23 @@ function Get-ColorGain {
 # 区域框填 "x,y,w,h"（可只写 x,y，表示从该点到屏幕右下角），留空 = 全屏。
 # 抓指定区域 -> 走和"发图"完全同一条管线（缩放 + 色彩补偿 + RGB332/RLE）-> 发送
 function Grab-RegionAndSend {
-    param([int]$x, [int]$y, [int]$w, [int]$h)
+    param([int]$rx, [int]$ry, [int]$rw, [int]$rh)
     if ($script:playing) { Log '抓屏: 播放中不能抓'; return }
 
     $sb = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
-    if ($w -le 0 -or $h -le 0) { Log '抓屏: 区域无效'; return }
-    if ($x -lt 0) { $x = 0 }
-    if ($y -lt 0) { $y = 0 }
-    if ($x + $w -gt $sb.Width) { $w = $sb.Width - $x }
-    if ($y + $h -gt $sb.Height) { $h = $sb.Height - $y }
-    if ($w -le 0 -or $h -le 0) { Log '抓屏: 区域超出屏幕'; return }
+    if ($rw -le 0 -or $rh -le 0) { Log '抓屏: 区域无效'; return }
+    if ($rx -lt 0) { $rx = 0 }
+    if ($ry -lt 0) { $ry = 0 }
+    if ($rx + $rw -gt $sb.Width) { $rw = $sb.Width - $rx }
+    if ($ry + $rh -gt $sb.Height) { $rh = $sb.Height - $ry }
+    if ($rw -le 0 -or $rh -le 0) { Log '抓屏: 区域超出屏幕'; return }
 
-    $bmp = New-Object System.Drawing.Bitmap($w, $h, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
+    $bmp = New-Object System.Drawing.Bitmap($rw, $rh, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
     $g = [System.Drawing.Graphics]::FromImage($bmp)
     try {
         # CopyFromScreen 没有 6 个 int 的重载，块尺寸必须传 System.Drawing.Size。
         # 锁屏时会抛异常，只提示，不影响其它功能
-        $g.CopyFromScreen($x, $y, 0, 0, (New-Object System.Drawing.Size($w, $h)))
+        $g.CopyFromScreen($rx, $ry, 0, 0, (New-Object System.Drawing.Size($rw, $rh)))
     } catch {
         Log ("抓屏失败: {0}（屏幕被锁定时抓不了）" -f $_.Exception.Message)
         $bmp.Dispose()
@@ -749,7 +749,7 @@ function Grab-RegionAndSend {
         $g.Dispose()
     }
 
-    Log ("抓屏: 区域 ({0},{1}) {2}x{3}（屏幕 {4}x{5}）" -f $x, $y, $w, $h, $sb.Width, $sb.Height)
+    Log ("抓屏: 区域 ({0},{1}) {2}x{3}（屏幕 {4}x{5}）" -f $rx, $ry, $rw, $rh, $sb.Width, $sb.Height)
 
     # 替换当前图片，走和载入图片完全一样的渲染 + 编码路径
     if ($script:srcImg) { try { $script:srcImg.Dispose() } catch { } }
@@ -819,17 +819,17 @@ function Grab-RegionAndSend {
 function Grab-ScreenAndSend {
     if ($script:playing) { Log '抓屏: 播放中不能抓'; return }
     $sb = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
-    $x = 0; $y = 0; $w = $sb.Width; $h = $sb.Height
+    $rx = 0; $ry = 0; $rw = $sb.Width; $rh = $sb.Height
     $txt = $txtRegion.Text.Trim()
     if ($txt) {
         $nums = @($txt -split ',' | ForEach-Object { if ($_ -match '^\d+$') { [int]$_ } else { 0 } })
         if ($nums.Count -ge 2) {
-            $x = $nums[0]; $y = $nums[1]
-            if ($nums.Count -ge 3 -and $nums[2] -gt 0) { $w = $nums[2] } else { $w = $sb.Width - $x }
-            if ($nums.Count -ge 4 -and $nums[3] -gt 0) { $h = $nums[3] } else { $h = $sb.Height - $y }
+            $rx = $nums[0]; $ry = $nums[1]
+            if ($nums.Count -ge 3 -and $nums[2] -gt 0) { $rw = $nums[2] } else { $rw = $sb.Width - $rx }
+            if ($nums.Count -ge 4 -and $nums[3] -gt 0) { $rh = $nums[3] } else { $rh = $sb.Height - $ry }
         }
     }
-    Grab-RegionAndSend -x $x -y $y -w $w -h $h
+    Grab-RegionAndSend -rx $rx -ry $ry -rw $rw -rh $rh
 }
 
 # 框选截图：冻结整屏 -> 拖一个矩形 -> 返回 Rectangle（Esc/右键取消返回 $null）
@@ -1307,6 +1307,11 @@ function Send-CurrentFrame {
             $fv = [char]$script:frame[2]; $fm = $script:frame[3]
             $fw = [int]$script:frame[4] -bor ([int]$script:frame[5] -shl 8)
             $fh = [int]$script:frame[6] -bor ([int]$script:frame[7] -shl 8)
+            # 保险：帧头尺寸必须等于面板尺寸，否则固件会整帧丢弃（曾因参数名覆盖 $W/$H 踩过）
+            if (($fw -ne $W) -or ($fh -ne $H)) {
+                Log ("拒绝发送: 帧头尺寸 {0}x{1} 与面板 {2}x{3} 不符（固件会丢弃整帧）" -f $fw, $fh, $W, $H)
+                return
+            }
             $info = ''
             if ($fv -eq '2' -and $fm -eq 1) {
                 $pp = 8; $px = 0; $runs = 0; $zeroRuns = 0
