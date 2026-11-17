@@ -22,7 +22,7 @@ $script:lowResW = 0
 
 # ---- 会话日志（文件 + 界面）----
 # 卡死时窗口可能不响应，但文件里的最后几行能告诉我们卡在哪一步
-$script:guiBuild = '2026-11-17w'
+$script:guiBuild = '2026-11-17x'
 # 工具自身所在目录：直接用 powershell -File 跑时有 $PSScriptRoot；
 # 被打包程序托管运行（PowerShell SDK runspace）时 $PSScriptRoot 可能为空，退回当前目录。
 $script:toolDir = if ($PSScriptRoot) { $PSScriptRoot } else { (Get-Location).Path }
@@ -1185,8 +1185,11 @@ function Send-Bytes {
     #   WriteAsync+Sleep(0) 22.2 fps  UI 最大停顿 30.4ms  <- 采用这个
     $chunk = 4096
     $sw = [System.Diagnostics.Stopwatch]::StartNew()
+    # 关键：即使收到停止信号，也必须把这一帧完整发完。
+    # 以前在帧中间就 return，板子会停在'这一帧还差 N 个像素'的状态，
+    # 之后所有字节都被当成残留帧的像素吃掉 -> 表现为'发送成功但屏不动'，
+    # 要等一帧更大的数据把残留填满，它才会自己恢复。
     for ($off = 0; $off -lt $bytes.Length; $off += $chunk) {
-        if ($Cancellable -and -not $script:playing) { return }
         $n = [Math]::Min($chunk, $bytes.Length - $off)
         $sw.Restart()
 
@@ -1195,10 +1198,7 @@ function Send-Bytes {
         while (-not $task.IsCompleted) {
             [System.Windows.Forms.Application]::DoEvents()
             [System.Threading.Thread]::Sleep(0)
-            if ($Cancellable -and -not $script:playing) {
-                [void]$task.Wait(100)          # 让这一块写完再退，避免半包
-                return
-            }
+            # 停播时也把当前块（乃至整帧）发完，不让板子停在半帧状态
             if ($sw.ElapsedMilliseconds -gt 1500) {
                 throw (New-Object System.TimeoutException('串口写入超过 1500ms 未完成（驱动/USB 卡住）'))
             }
