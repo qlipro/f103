@@ -22,7 +22,7 @@ $script:lowResW = 0
 
 # ---- 会话日志（文件 + 界面）----
 # 卡死时窗口可能不响应，但文件里的最后几行能告诉我们卡在哪一步
-$script:guiBuild = '2026-11-18b'
+$script:guiBuild = '2026-11-18a'
 # 工具自身所在目录：直接用 powershell -File 跑时有 $PSScriptRoot；
 # 被打包程序托管运行（PowerShell SDK runspace）时 $PSScriptRoot 可能为空，退回当前目录。
 $script:toolDir = if ($PSScriptRoot) { $PSScriptRoot } else { (Get-Location).Path }
@@ -198,11 +198,9 @@ $script:sp          = $null
 # ---------------- 图像处理 ----------------
 
 function New-ConvertedBitmap {
-    param([System.Drawing.Image]$img, [string]$fit, [int]$TW = 0, [int]$TH = 0)
-    if ($TW -le 0) { $TW = $W }
-    if ($TH -le 0) { $TH = $H }
+    param([System.Drawing.Image]$img, [string]$fit)
 
-    $bmp = New-Object System.Drawing.Bitmap($TW, $TH, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
+    $bmp = New-Object System.Drawing.Bitmap($W, $H, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
     $g = [System.Drawing.Graphics]::FromImage($bmp)
     try {
         $g.Clear([System.Drawing.Color]::Black)
@@ -212,19 +210,19 @@ function New-ConvertedBitmap {
 
         switch ($fit) {
             'stretch' {
-                $g.DrawImage($img, 0, 0, $TW, $TH)
+                $g.DrawImage($img, 0, 0, $W, $H)
             }
             'fit' {
-                $s = [Math]::Min($TW / $img.Width, $TH / $img.Height)
+                $s = [Math]::Min($W / $img.Width, $H / $img.Height)
                 $dw = [int][Math]::Round($img.Width * $s)
                 $dh = [int][Math]::Round($img.Height * $s)
-                $g.DrawImage($img, [int](($TW - $dw) / 2), [int](($TH - $dh) / 2), $dw, $dh)
+                $g.DrawImage($img, [int](($W - $dw) / 2), [int](($H - $dh) / 2), $dw, $dh)
             }
             'fill' {
-                $s = [Math]::Max($TW / $img.Width, $TH / $img.Height)
+                $s = [Math]::Max($W / $img.Width, $H / $img.Height)
                 $dw = [int][Math]::Round($img.Width * $s)
                 $dh = [int][Math]::Round($img.Height * $s)
-                $g.DrawImage($img, [int](($TW - $dw) / 2), [int](($TH - $dh) / 2), $dw, $dh)
+                $g.DrawImage($img, [int](($W - $dw) / 2), [int](($H - $dh) / 2), $dw, $dh)
             }
         }
     } finally {
@@ -281,7 +279,7 @@ function New-PreviewBitmap {
 
 $form = New-Object System.Windows.Forms.Form
 $form.Text = 'LCD 图片/动图转换发送  (128x160 RGB565)'
-$form.ClientSize = New-Object System.Drawing.Size(660, 736)
+$form.ClientSize = New-Object System.Drawing.Size(660, 716)
 $form.StartPosition = 'CenterScreen'
 $form.AllowDrop = $true
 $form.FormBorderStyle = 'FixedSingle'
@@ -401,7 +399,7 @@ $txtGainB.Add_Leave({ if (-not $script:playing -and $script:srcImg) { Show-Frame
 $grpShot = New-Object System.Windows.Forms.GroupBox
 $grpShot.Text = '屏幕抓取'
 $grpShot.Location = New-Object System.Drawing.Point(14, 638)
-$grpShot.Size = New-Object System.Drawing.Size(266, 88)
+$grpShot.Size = New-Object System.Drawing.Size(266, 68)
 $form.Controls.Add($grpShot)
 
 $lblRegion = New-Object System.Windows.Forms.Label
@@ -432,17 +430,10 @@ $grpShot.Controls.Add($btnPickRect)
 # 用来对比"花屏"是发送时序的问题还是板子本身跟不上。
 $chkLegacy = New-Object System.Windows.Forms.CheckBox
 $chkLegacy.Text = '旧发送（UI 线程分块，遇到花屏可试）'
-$chkLegacy.Location = New-Object System.Drawing.Point(6, 68)
+$chkLegacy.Location = New-Object System.Drawing.Point(6, 48)
 $chkLegacy.Size = New-Object System.Drawing.Size(254, 18)
 $chkLegacy.Checked = $true
 $grpShot.Controls.Add($chkLegacy)
-
-# 连续抓屏：勾上后点"发送/框选截图"，会按帧间隔循环抓取该区域并连续推送
-$chkCont = New-Object System.Windows.Forms.CheckBox
-$chkCont.Text = '连续抓屏（按帧间隔循环，停止按钮结束）'
-$chkCont.Location = New-Object System.Drawing.Point(6, 48)
-$chkCont.Size = New-Object System.Drawing.Size(254, 18)
-$grpShot.Controls.Add($chkCont)
 $chkLegacy.Add_CheckedChanged({
     $script:useLegacySend = [bool]$chkLegacy.Checked
     Log ("发送方式: " + $(if ($script:useLegacySend) { '旧（UI 线程分块）' } else { 'C# 后台线程' }))
@@ -605,17 +596,10 @@ $grpAnim.Controls.Add($btnStop)
 
 $chkCompress = New-Object System.Windows.Forms.CheckBox
 $chkCompress.Text = '压缩'
-$chkCompress.Location = New-Object System.Drawing.Point(170, 47)
+$chkCompress.Location = New-Object System.Drawing.Point(240, 47)
 $chkCompress.Size = New-Object System.Drawing.Size(90, 24)
 $chkCompress.Checked = $true
 $grpAnim.Controls.Add($chkCompress)
-
-$chkRotate = New-Object System.Windows.Forms.CheckBox
-$chkRotate.Text = '旋转90°'
-$chkRotate.Location = New-Object System.Drawing.Point(236, 47)
-$chkRotate.Size = New-Object System.Drawing.Size(90, 24)
-$chkRotate.Add_CheckedChanged({ if (-not $script:playing -and $script:srcImg) { Show-FrameAt 0 } })
-$grpAnim.Controls.Add($chkRotate)
 
 $btnSend = New-Object System.Windows.Forms.Button
 $btnSend.Text = '发送当前帧'
@@ -740,7 +724,7 @@ function Get-ColorGain {
 # 区域框填 "x,y,w,h"（可只写 x,y，表示从该点到屏幕右下角），留空 = 全屏。
 # 抓指定区域 -> 走和"发图"完全同一条管线（缩放 + 色彩补偿 + RGB332/RLE）-> 发送
 function Grab-RegionAndSend {
-    param([int]$rx, [int]$ry, [int]$rw, [int]$rh, [switch]$Quiet)
+    param([int]$rx, [int]$ry, [int]$rw, [int]$rh)
     if ($script:playing) { Log '抓屏: 播放中不能抓'; return }
 
     $sb = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
@@ -828,81 +812,10 @@ function Grab-RegionAndSend {
     if ($script:frame.Length -gt $maxBytes) {
         Log '警告: 这一帧偏大，板子可能收不全（屏不动/花屏）'
     }
-    if ($Quiet) { return }
-    if ($chkCont.Checked) { Start-ContinuousCapture -rx $rx -ry $ry -rw $rw -rh $rh; return }
     Send-CurrentFrame
 }
 
 # 按坐标框发：区域框留空 = 全屏；只写 x,y = 从该点到屏幕右下角
-# 连续抓屏：同一块区域反复抓取并推送，直到点"停止"或关窗。
-# 发送在 UI 线程分块进行（和老的同步路径一样），板子已验证能吃这个节奏。
-function Start-ContinuousCapture {
-    param([int]$rx, [int]$ry, [int]$rw, [int]$rh)
-
-    if (-not $cmbPort.SelectedItem) { Log '提示: 请选择串口'; return }
-    $portName = [string]$cmbPort.SelectedItem
-    $baudRate = Get-BaudRate
-    $gap = 0; [void][int]::TryParse($txtGap.Text, [ref]$gap)
-
-    [void](Sync-BoardBaud -Quiet)
-    $script:playing = $true
-    Set-Busy $true
-    $btnPlay.Enabled = $false
-    $btnStop.Enabled = $true
-
-    $sp = $null
-    $n = 0
-    $tStart = Get-Date
-    $tLog = Get-Date
-    try {
-        $sp = Open-Port $portName $baudRate
-        $script:sp = $sp
-        Log ("连续抓屏开始: ({0},{1}) {2}x{3} -> {4} @ {5}, 间隔 {6} ms" -f $rx, $ry, $rw, $rh, $portName, $baudRate, $gap)
-
-        while ($script:playing -and -not $form.IsDisposed) {
-            # 抓 + 编码（不发），走和单次抓屏完全相同的管线
-            Grab-RegionAndSend -rx $rx -ry $ry -rw $rw -rh $rh -Quiet
-            if (-not $script:frame) { break }
-            if ($script:frame.Length -gt 20480) { break }
-            try {
-                Send-Bytes -sp $sp -bytes $script:frame -baudRate $baudRate -NoDrain
-            } catch {
-                Log ("连续抓屏发送失败: {0}" -f $_.Exception.Message)
-                break
-            }
-            $n++
-            if (((Get-Date) - $tLog).TotalSeconds -ge 2) {
-                $secs = [Math]::Max(0.001, ((Get-Date) - $tStart).TotalSeconds)
-                Log ("连续抓屏: {0} 帧, {1:F1}s, {2:F1} fps" -f $n, $secs, ($n / $secs))
-                $tLog = Get-Date
-            }
-            if ($gap -gt 0) {
-                $t0 = Get-Date
-                while ($script:playing -and ((Get-Date) - $t0).TotalMilliseconds -lt $gap) {
-                    Start-Sleep -Milliseconds 10
-                    [System.Windows.Forms.Application]::DoEvents()
-                }
-            }
-        }
-        Log ("连续抓屏结束: 共 {0} 帧" -f $n)
-    } catch {
-        Log ("连续抓屏中断: {0}" -f $_.Exception.Message)
-    } finally {
-        try {
-            if ($sp) {
-                if ($sp.IsOpen) { try { $sp.BaseStream.Flush() } catch { }; $sp.Close() }
-                $sp.Dispose()
-            }
-        } catch { }
-        $script:sp = $null
-        $script:playing = $false
-        try {
-            if (-not $form.IsDisposed) { $btnStop.Enabled = $false; $btnPlay.Enabled = $true }
-            Set-Busy $false
-        } catch { }
-    }
-}
-
 function Grab-ScreenAndSend {
     if ($script:playing) { Log '抓屏: 播放中不能抓'; return }
     $sb = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
@@ -932,9 +845,7 @@ function Select-ScreenRect {
         $g.Dispose(); $shot.Dispose(); return $null
     } finally { $g.Dispose() }
 
-    # 用双缓冲窗体，否则拖动时每次都重绘整张背景 -> 闪屏
-    $selCls = if ('F103BufferedForm' -as [type]) { 'F103BufferedForm' } else { 'System.Windows.Forms.Form' }
-    $sel = New-Object $selCls
+    $sel = New-Object System.Windows.Forms.Form
     $sel.FormBorderStyle = 'None'
     $sel.StartPosition = 'Manual'
     $sel.Bounds = $sb
@@ -1029,23 +940,7 @@ function Show-FrameAt {
     if ($script:convBmp) { $script:convBmp.Dispose(); $script:convBmp = $null }
     $pic.Image = $null
 
-    if ($chkRotate.Checked) {
-        # 横屏：先把画面按 160x128（横）排版，再整体转 90° 放进 128x160 的画布。
-        # 这样设备侧着拿时，看到的才是正的横屏画面，而且不裁切内容。
-        $tmp = New-ConvertedBitmap -img $script:srcImg -fit $fit -TW $H -TH $W
-        $rot = New-Object System.Drawing.Bitmap($W, $H, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
-        $gr = [System.Drawing.Graphics]::FromImage($rot)
-        $gr.Clear([System.Drawing.Color]::Black)
-        $gr.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::NearestNeighbor
-        $gr.TranslateTransform($W, 0)
-        $gr.RotateTransform(90)
-        $gr.DrawImage($tmp, 0, 0, $H, $W)
-        $gr.Dispose()
-        $tmp.Dispose()
-        $script:convBmp = $rot
-    } else {
-        $script:convBmp = New-ConvertedBitmap -img $script:srcImg -fit $fit
-    }
+    $script:convBmp = New-ConvertedBitmap -img $script:srcImg -fit $fit
     if ($script:lowResW -gt 0 -and $script:lowResW -lt $W) {
         # 降分辨率再最近邻放大：画面变"块状"，但相邻像素重复 -> RLE 更省字节
         $sw = $script:lowResW

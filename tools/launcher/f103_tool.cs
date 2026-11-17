@@ -245,10 +245,6 @@ public static class F103ToolLauncher
     [STAThread]
     public static int Main(string[] args)
     {
-        // ??? DPI ????? 125% ??? Screen.Bounds ? 1536x864 ??? 1920x1080?
-        // ???????????????????"???????"??
-        F103Dpi.MakeAware();
-
         bool selftest = args.Length > 0 &&
                         string.Equals(args[0], "--selftest", StringComparison.OrdinalIgnoreCase);
 
@@ -327,58 +323,5 @@ public static class F103ToolLauncher
             }
             return 1;
         }
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Small helpers used by the PowerShell UI.
-// ---------------------------------------------------------------------------
-
-public static class F103Dpi
-{
-    [DllImport("user32.dll")] private static extern bool SetProcessDPIAware();
-    [DllImport("user32.dll")] private static extern IntPtr SetThreadDpiAwarenessContext(IntPtr ctx);
-    [DllImport("user32.dll")] private static extern IntPtr GetThreadDpiAwarenessContext();
-    [DllImport("user32.dll")] private static extern int GetSystemMetrics(int i);
-
-    private static readonly IntPtr PER_MONITOR_AWARE_V2 = new IntPtr(-4);
-    private static bool _done;
-
-    // DPI unaware processes see a virtualised screen (e.g. 1536x864 for a
-    // 1920x1080 panel at 125%), so CopyFromScreen only grabs a crop of the
-    // real screen - which looks like "it zoomed into a corner".
-    public static void MakeAware()
-    {
-        if (_done) { return; }
-        _done = true;
-        try { SetProcessDPIAware(); } catch { }
-    }
-
-    public static IntPtr PushAware()
-    {
-        try { return SetThreadDpiAwarenessContext(PER_MONITOR_AWARE_V2); }
-        catch { return IntPtr.Zero; }
-    }
-
-    public static void PopAware(IntPtr old)
-    {
-        try { if (old != IntPtr.Zero) { SetThreadDpiAwarenessContext(old); } } catch { }
-    }
-
-    public static int ScreenW { get { return GetSystemMetrics(0); } }
-    public static int ScreenH { get { return GetSystemMetrics(1); } }
-}
-
-// Double buffered form: the screen picker repaints on every mouse move and
-// flickers badly with a plain Form.
-public class F103BufferedForm : System.Windows.Forms.Form
-{
-    public F103BufferedForm()
-    {
-        this.DoubleBuffered = true;
-        this.SetStyle(System.Windows.Forms.ControlStyles.OptimizedDoubleBuffer |
-                      System.Windows.Forms.ControlStyles.AllPaintingInWmPaint |
-                      System.Windows.Forms.ControlStyles.UserPaint, true);
-        this.UpdateStyles();
     }
 }
