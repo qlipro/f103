@@ -434,6 +434,8 @@ public static class WinCap
     [DllImport("user32.dll")] private static extern bool SetWindowPos(IntPtr h, IntPtr after,
         int x, int y, int cx, int cy, uint flags);
     [DllImport("user32.dll")] private static extern int GetWindowLong(IntPtr h, int index);
+    [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
+    public static long ForegroundHandle() { return GetForegroundWindow().ToInt64(); }
 
     private const int GWL_EXSTYLE = -20;
     private const int WS_EX_TOPMOST = 0x00000008;
@@ -450,7 +452,8 @@ public static class WinCap
 
     public static bool BringToFront(long hwndVal)
     {
-        return SetWindowPos(new IntPtr(hwndVal), HWND_TOPMOST, 0, 0, 0, 0,
+        // HWND_TOP??????? z ?????? topmost ????
+        return SetWindowPos(new IntPtr(hwndVal), IntPtr.Zero, 0, 0, 0, 0,
                             SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE);
     }
 

@@ -22,7 +22,7 @@ $script:lowResW = 0
 
 # ---- 会话日志（文件 + 界面）----
 # 卡死时窗口可能不响应，但文件里的最后几行能告诉我们卡在哪一步
-$script:guiBuild = '2026-11-18w'
+$script:guiBuild = '2026-11-18x'
 # 工具自身所在目录：直接用 powershell -File 跑时有 $PSScriptRoot；
 # 被打包程序托管运行（PowerShell SDK runspace）时 $PSScriptRoot 可能为空，退回当前目录。
 $script:toolDir = if ($PSScriptRoot) { $PSScriptRoot } else { (Get-Location).Path }
@@ -913,8 +913,11 @@ function Grab-RegionAndSend {
             $wr = [WinCap]::GetWindowRectArray($script:followHwnd)
             if ($wr -and $wr[2] -gt 8 -and $wr[3] -gt 8) {
                 $wasTop = [WinCap]::IsTopMost($script:followHwnd)
-                [void][WinCap]::BringToFront($script:followHwnd)
-                Start-Sleep -Milliseconds 220
+                # 工具自己是置顶窗口（"窗口置顶"默认勾选），目标窗口压不过它 -> 先临时取消自身置顶
+                $selfWasTop = $form.TopMost
+                if ($selfWasTop) { $form.TopMost = $false }
+                $brought = [WinCap]::BringToFront($script:followHwnd)
+                Start-Sleep -Milliseconds 260
                 [System.Windows.Forms.Application]::DoEvents()
                 try {
                     $followBmp = New-Object System.Drawing.Bitmap($wr[2], $wr[3], [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
@@ -924,7 +927,12 @@ function Grab-RegionAndSend {
                 } finally {
                     [WinCap]::RestoreZOrder($script:followHwnd, $wasTop)
                 }
-                if (-not $NoLog) { Log ('跟随窗口(置顶抓屏): {0}  {1}x{2}' -f $script:followTitle, $wr[2], $wr[3]) }
+                if ($selfWasTop) { $form.TopMost = $true }
+                if (-not $NoLog) {
+                    $fg = [WinCap]::ForegroundHandle()
+                    Log ('跟随窗口(置顶抓屏): {0} {1}x{2} SetWindowPos={3} 已到前台={4}' -f `
+                        $script:followTitle, $wr[2], $wr[3], $brought, ($fg -eq $script:followHwnd))
+                }
             } else {
                 Log '跟随窗口: 窗口矩形无效，改抓屏幕区域'
             }
