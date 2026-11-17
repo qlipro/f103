@@ -22,7 +22,7 @@ $script:lowResW = 0
 
 # ---- 会话日志（文件 + 界面）----
 # 卡死时窗口可能不响应，但文件里的最后几行能告诉我们卡在哪一步
-$script:guiBuild = '2026-11-18k'
+$script:guiBuild = '2026-11-18m'
 # 工具自身所在目录：直接用 powershell -File 跑时有 $PSScriptRoot；
 # 被打包程序托管运行（PowerShell SDK runspace）时 $PSScriptRoot 可能为空，退回当前目录。
 $script:toolDir = if ($PSScriptRoot) { $PSScriptRoot } else { (Get-Location).Path }
@@ -306,7 +306,11 @@ function New-PreviewBitmap {
 
 $form = New-Object System.Windows.Forms.Form
 $form.Text = 'LCD 图片/动图转换发送  (128x160 RGB565)'
-$form.ClientSize = New-Object System.Drawing.Size(660, 776)
+$form.ClientSize = New-Object System.Drawing.Size(660, 760)
+# 布局按 96 DPI 设计；进程是 DPI 感知的，必须让 WinForms 按比例缩放整个布局，
+# 否则在 125% 屏幕上控件按原始像素渲染 -> 文字塞不下（"启用"被截成"后"）。
+$form.AutoScaleDimensions = New-Object System.Drawing.SizeF(96.0, 96.0)
+$form.AutoScaleMode = [System.Windows.Forms.AutoScaleMode]::Dpi
 $form.StartPosition = 'CenterScreen'
 $form.AllowDrop = $true
 $form.FormBorderStyle = 'FixedSingle'
@@ -316,6 +320,7 @@ $form.Add_Shown({
     # DPI 感知后这里应是物理分辨率（1920x1080）；若还是 1536x864 说明 DPI 没生效
     $sbNow = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
     Log ("屏幕尺寸: {0}x{1}（DPI 感知；抓屏按这个范围）" -f $sbNow.Width, $sbNow.Height)
+    Log ("窗口尺寸: {0}x{1}（AutoScale 后）" -f $form.Width, $form.Height)
     $form.Activate()
     $form.BringToFront()
 })
@@ -353,12 +358,12 @@ $form.Controls.Add($lblAnim)
 $lblTip = New-Object System.Windows.Forms.Label
 $lblTip.Text = "使用顺序：`r`n1) 选图/拖图  2) 选缩放  3) 板子进 func>display>`r`n4) 点发送或播放"
 $lblTip.Location = New-Object System.Drawing.Point(14, 428)
-$lblTip.Size = New-Object System.Drawing.Size(270, 90)
+$lblTip.Size = New-Object System.Drawing.Size(270, 66)
 $form.Controls.Add($lblTip)
 
 $chkTop = New-Object System.Windows.Forms.CheckBox
 $chkTop.Text = '窗口置顶'
-$chkTop.Location = New-Object System.Drawing.Point(14, 524)
+$chkTop.Location = New-Object System.Drawing.Point(14, 498)
 $chkTop.Size = New-Object System.Drawing.Size(120, 24)
 $chkTop.Checked = $true
 $chkTop.Add_CheckedChanged({ $form.TopMost = $chkTop.Checked })
@@ -367,7 +372,7 @@ $form.TopMost = $true
 
 $btnExit = New-Object System.Windows.Forms.Button
 $btnExit.Text = '退出'
-$btnExit.Location = New-Object System.Drawing.Point(14, 556)
+$btnExit.Location = New-Object System.Drawing.Point(14, 530)
 $btnExit.Size = New-Object System.Drawing.Size(120, 32)
 $btnExit.Add_Click({ $form.Close() })
 $form.Controls.Add($btnExit)
@@ -375,8 +380,8 @@ $form.Controls.Add($btnExit)
 # ---- 色彩补偿（面板偏冷时用；量化成 RGB332 之前对 R/B 做增益）----
 $grpColor = New-Object System.Windows.Forms.GroupBox
 $grpColor.Text = '色彩补偿（面板偏冷时）'
-$grpColor.Location = New-Object System.Drawing.Point(14, 592)
-$grpColor.Size = New-Object System.Drawing.Size(266, 70)
+$grpColor.Location = New-Object System.Drawing.Point(14, 568)
+$grpColor.Size = New-Object System.Drawing.Size(266, 78)
 $form.Controls.Add($grpColor)
 
 $chkColor = New-Object System.Windows.Forms.CheckBox
@@ -464,7 +469,7 @@ $txtBright.Add_Leave({ if (-not $script:playing -and $script:srcImg) { Show-Fram
 # ---- 屏幕抓取（把电脑屏幕当前画面抓下来，按同样的缩放/量化/发送流程发出去）----
 $grpShot = New-Object System.Windows.Forms.GroupBox
 $grpShot.Text = '屏幕抓取'
-$grpShot.Location = New-Object System.Drawing.Point(14, 638)
+$grpShot.Location = New-Object System.Drawing.Point(14, 654)
 $grpShot.Size = New-Object System.Drawing.Size(266, 90)
 $form.Controls.Add($grpShot)
 
