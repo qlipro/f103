@@ -1048,11 +1048,9 @@ function Start-ContinuousCapture {
 
         while ($script:playing -and -not $form.IsDisposed) {
             $tFrame = Get-Date
-            Grab-RegionAndSend -rx $rx -ry $ry -rw $rw -rh $rh -Quiet -AllowDuringPlay -NoLog `
-                # 不再对连续抓屏做帧大小限制：限制会触发质量阶梯降质，表现为"连续发送时
-                # 颜色被压平、整体偏蓝"。改为让帧大小自由增长，用下面的 130 KB/s 限速
-                # 去控制节奏 —— 代价是帧率自动下降，但颜色和静态图完全一致。
-                -MaxBytes ([int](20000 * $baudRate / 2000000))
+            # 不再限制连续抓屏的帧大小：限制会触发质量阶梯降质，表现为"连续发送时颜色被压平、
+            # 整体偏蓝"。改为帧大小自由增长，用下面的 130 KB/s 限速控制节奏（代价是帧率自动下降）。
+            Grab-RegionAndSend -rx $rx -ry $ry -rw $rw -rh $rh -Quiet -AllowDuringPlay -NoLog -MaxBytes ([int](20000 * $baudRate / 2000000))
             # 只抓+编码
             if (-not $script:frame) { break }
             try {
