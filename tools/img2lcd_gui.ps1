@@ -22,7 +22,7 @@ $script:lowResW = 0
 
 # ---- 会话日志（文件 + 界面）----
 # 卡死时窗口可能不响应，但文件里的最后几行能告诉我们卡在哪一步
-$script:guiBuild = '2026-11-19a'
+$script:guiBuild = '2026-11-19b'
 # 工具自身所在目录：直接用 powershell -File 跑时有 $PSScriptRoot；
 # 被打包程序托管运行（PowerShell SDK runspace）时 $PSScriptRoot 可能为空，退回当前目录。
 $script:toolDir = if ($PSScriptRoot) { $PSScriptRoot } else { (Get-Location).Path }
@@ -406,7 +406,7 @@ $form.Controls.Add($btnExit)
 $grpColor = New-Object System.Windows.Forms.GroupBox
 $grpColor.Text = '色彩补偿（面板偏冷时）'
 $grpColor.Location = New-Object System.Drawing.Point(14, 532)
-$grpColor.Size = New-Object System.Drawing.Size(266, 150)
+$grpColor.Size = New-Object System.Drawing.Size(266, 286)
 $form.Controls.Add($grpColor)
 
 $chkColor = New-Object System.Windows.Forms.CheckBox
@@ -448,10 +448,10 @@ $grpColor.Controls.Add($lblRVal)
 
 $lblBTitle = New-Object System.Windows.Forms.Label
 $lblBTitle.Text = 'B'
-$lblBTitle.Location = New-Object System.Drawing.Point(6, 68)
+$lblBTitle.Location = New-Object System.Drawing.Point(6, 96)
 $lblBTitle.Size = New-Object System.Drawing.Size(14, 18)
 $grpColor.Controls.Add($lblBTitle)
-$tbB.Location = New-Object System.Drawing.Point(22, 64)
+$tbB.Location = New-Object System.Drawing.Point(22, 92)
 $tbB.Size = New-Object System.Drawing.Size(180, 26)
 $tbB.Minimum = 50
 $tbB.Maximum = 150
@@ -460,16 +460,16 @@ $tbB.Value = 92
 $grpColor.Controls.Add($tbB)
 $lblBVal = New-Object System.Windows.Forms.Label
 $lblBVal.Text = '0.92'
-$lblBVal.Location = New-Object System.Drawing.Point(206, 68)
+$lblBVal.Location = New-Object System.Drawing.Point(206, 96)
 $lblBVal.Size = New-Object System.Drawing.Size(50, 18)
 $grpColor.Controls.Add($lblBVal)
 
 $lblGTitle = New-Object System.Windows.Forms.Label
 $lblGTitle.Text = 'gamma'
-$lblGTitle.Location = New-Object System.Drawing.Point(2, 94)
+$lblGTitle.Location = New-Object System.Drawing.Point(2, 152)
 $lblGTitle.Size = New-Object System.Drawing.Size(44, 18)
 $grpColor.Controls.Add($lblGTitle)
-$tbG.Location = New-Object System.Drawing.Point(46, 90)
+$tbG.Location = New-Object System.Drawing.Point(46, 148)
 $tbG.Size = New-Object System.Drawing.Size(156, 26)
 $tbG.Minimum = 50
 $tbG.Maximum = 250
@@ -478,16 +478,16 @@ $tbG.Value = 100
 $grpColor.Controls.Add($tbG)
 $lblGVal = New-Object System.Windows.Forms.Label
 $lblGVal.Text = '1.00'
-$lblGVal.Location = New-Object System.Drawing.Point(206, 94)
+$lblGVal.Location = New-Object System.Drawing.Point(206, 152)
 $lblGVal.Size = New-Object System.Drawing.Size(50, 18)
 $grpColor.Controls.Add($lblGVal)
 
 $lblBrTitle = New-Object System.Windows.Forms.Label
 $lblBrTitle.Text = '亮度'
-$lblBrTitle.Location = New-Object System.Drawing.Point(2, 120)
+$lblBrTitle.Location = New-Object System.Drawing.Point(2, 208)
 $lblBrTitle.Size = New-Object System.Drawing.Size(40, 18)
 $grpColor.Controls.Add($lblBrTitle)
-$tbBright.Location = New-Object System.Drawing.Point(46, 116)
+$tbBright.Location = New-Object System.Drawing.Point(46, 204)
 $tbBright.Size = New-Object System.Drawing.Size(156, 26)
 $tbBright.Minimum = -64
 $tbBright.Maximum = 64
@@ -496,7 +496,7 @@ $tbBright.Value = 0
 $grpColor.Controls.Add($tbBright)
 $lblBrVal = New-Object System.Windows.Forms.Label
 $lblBrVal.Text = '0'
-$lblBrVal.Location = New-Object System.Drawing.Point(206, 120)
+$lblBrVal.Location = New-Object System.Drawing.Point(206, 208)
 $lblBrVal.Size = New-Object System.Drawing.Size(50, 18)
 $grpColor.Controls.Add($lblBrVal)
 
@@ -516,32 +516,32 @@ $btnGainReset.Add_Click({
 # ---- 屏幕抓取（把电脑屏幕当前画面抓下来，按同样的缩放/量化/发送流程发出去）----
 $grpShot = New-Object System.Windows.Forms.GroupBox
 $grpShot.Text = '屏幕抓取'
-$grpShot.Location = New-Object System.Drawing.Point(14, 706)
-$grpShot.Size = New-Object System.Drawing.Size(266, 112)
+$grpShot.Location = New-Object System.Drawing.Point(300, 662)
+$grpShot.Size = New-Object System.Drawing.Size(340, 152)
 $form.Controls.Add($grpShot)
 
 $lblRegion = New-Object System.Windows.Forms.Label
 $lblRegion.Text = '区域 x,y,w,h（空=全屏）'
 $lblRegion.Location = New-Object System.Drawing.Point(6, 12)
-$lblRegion.Size = New-Object System.Drawing.Size(230, 18)
+$lblRegion.Size = New-Object System.Drawing.Size(320, 18)
 $grpShot.Controls.Add($lblRegion)
 
 $txtRegion = New-Object System.Windows.Forms.TextBox
 $txtRegion.Text = ''
 $txtRegion.Location = New-Object System.Drawing.Point(6, 28)
-$txtRegion.Size = New-Object System.Drawing.Size(96, 20)
+$txtRegion.Size = New-Object System.Drawing.Size(150, 20)
 $grpShot.Controls.Add($txtRegion)
 
 $btnGrab = New-Object System.Windows.Forms.Button
 $btnGrab.Text = '发送'
-$btnGrab.Location = New-Object System.Drawing.Point(106, 26)
+$btnGrab.Location = New-Object System.Drawing.Point(160, 24)
 $btnGrab.Size = New-Object System.Drawing.Size(64, 22)
 $grpShot.Controls.Add($btnGrab)
 
 $btnPickRect = New-Object System.Windows.Forms.Button
 $btnPickRect.Text = '框选截图…'
-$btnPickRect.Location = New-Object System.Drawing.Point(174, 26)
-$btnPickRect.Size = New-Object System.Drawing.Size(86, 22)
+$btnPickRect.Location = New-Object System.Drawing.Point(232, 24)
+$btnPickRect.Size = New-Object System.Drawing.Size(100, 22)
 $grpShot.Controls.Add($btnPickRect)
 
 # 旧发送方式：不走 C# 后台线程，回到 UI 线程分块写。
@@ -549,7 +549,7 @@ $grpShot.Controls.Add($btnPickRect)
 $chkLegacy = New-Object System.Windows.Forms.CheckBox
 $chkLegacy.Text = '旧发送（UI 线程分块，遇到花屏可试）'
 $chkLegacy.Location = New-Object System.Drawing.Point(6, 50)
-$chkLegacy.Size = New-Object System.Drawing.Size(254, 18)
+$chkLegacy.Size = New-Object System.Drawing.Size(326, 18)
 $chkLegacy.Checked = $true
 $grpShot.Controls.Add($chkLegacy)
 
@@ -557,14 +557,14 @@ $grpShot.Controls.Add($chkLegacy)
 $chkCont = New-Object System.Windows.Forms.CheckBox
 $chkCont.Text = '连续抓屏（按帧间隔循环，停止按钮结束）'
 $chkCont.Location = New-Object System.Drawing.Point(6, 70)
-$chkCont.Size = New-Object System.Drawing.Size(254, 18)
+$chkCont.Size = New-Object System.Drawing.Size(326, 18)
 $grpShot.Controls.Add($chkCont)
 
 # 抓屏时把本窗口藏起来，避免把自己拍进去
 $chkHideMe = New-Object System.Windows.Forms.CheckBox
 $chkHideMe.Text = '抓屏时隐藏本窗口'
-$chkHideMe.Location = New-Object System.Drawing.Point(6, 90)
-$chkHideMe.Size = New-Object System.Drawing.Size(254, 18)
+$chkHideMe.Location = New-Object System.Drawing.Point(6, 118)
+$chkHideMe.Size = New-Object System.Drawing.Size(326, 18)
 $chkHideMe.Checked = $true
 $grpShot.Controls.Add($chkHideMe)
 
