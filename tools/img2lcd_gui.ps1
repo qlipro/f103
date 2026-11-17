@@ -22,7 +22,7 @@ $script:lowResW = 0
 
 # ---- 会话日志（文件 + 界面）----
 # 卡死时窗口可能不响应，但文件里的最后几行能告诉我们卡在哪一步
-$script:guiBuild = '2026-11-18f'
+$script:guiBuild = '2026-11-18g'
 # 工具自身所在目录：直接用 powershell -File 跑时有 $PSScriptRoot；
 # 被打包程序托管运行（PowerShell SDK runspace）时 $PSScriptRoot 可能为空，退回当前目录。
 $script:toolDir = if ($PSScriptRoot) { $PSScriptRoot } else { (Get-Location).Path }
@@ -744,8 +744,10 @@ function Get-ColorGain {
 # 区域框填 "x,y,w,h"（可只写 x,y，表示从该点到屏幕右下角），留空 = 全屏。
 # 抓指定区域 -> 走和"发图"完全同一条管线（缩放 + 色彩补偿 + RGB332/RLE）-> 发送
 function Grab-RegionAndSend {
-    param([int]$rx, [int]$ry, [int]$rw, [int]$rh, [switch]$Quiet)
-    if ($script:playing) { Log '抓屏: 播放中不能抓'; return }
+    param([int]$rx, [int]$ry, [int]$rw, [int]$rh, [switch]$Quiet, [switch]$AllowDuringPlay)
+    # 连续抓屏内部会把 playing 置真（为了复用"停止"按钮），此时必须放行；
+    # 手动点按钮时仍然禁止在播放中抓屏，避免和播放抢串口。
+    if ($script:playing -and -not $AllowDuringPlay) { Log '抓屏: 播放中不能抓'; return }
 
     $sb = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
     if ($rw -le 0 -or $rh -le 0) { Log '抓屏: 区域无效'; return }
@@ -844,7 +846,7 @@ function Grab-RegionAndSend {
 # 连续抓屏：同一块区域反复抓取并推送，直到点"停止"或关窗。
 # 发送走已验证的 UI 线程分块路径（板子对这个节奏是好的）。
 function Start-ContinuousCapture {
-    param([int]$rx, [int]$ry, [int]$rw, [int]$rh, [switch]$Quiet)
+    param([int]$rx, [int]$ry, [int]$rw, [int]$rh)
 
     if (-not $cmbPort.SelectedItem) { Log '提示: 请选择串口'; return }
     $portName = [string]$cmbPort.SelectedItem
@@ -867,7 +869,7 @@ function Start-ContinuousCapture {
         Log ("连续抓屏开始: ({0},{1}) {2}x{3} -> {4} @ {5}, 间隔 {6} ms" -f $rx, $ry, $rw, $rh, $portName, $baudRate, $gap)
 
         while ($script:playing -and -not $form.IsDisposed) {
-            Grab-RegionAndSend -rx $rx -ry $ry -rw $rw -rh $rh -Quiet   # 只抓+编码
+            Grab-RegionAndSend -rx $rx -ry $ry -rw $rw -rh $rh -Quiet -AllowDuringPlay   # 只抓+编码
             if (-not $script:frame) { break }
             try {
                 Send-Bytes -sp $sp -bytes $script:frame -baudRate $baudRate -NoDrain
@@ -909,6 +911,8 @@ function Start-ContinuousCapture {
 }
 
 function Grab-ScreenAndSend {
+    # 连续抓屏内部会把 playing 置真（为了复用"停止"按钮），此时必须放行；
+    # 手动点按钮时仍然禁止在播放中抓屏，避免和播放抢串口。
     if ($script:playing) { Log '抓屏: 播放中不能抓'; return }
     $sb = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
     $rx = 0; $ry = 0; $rw = $sb.Width; $rh = $sb.Height
