@@ -1074,7 +1074,7 @@ function Grab-RegionAndSend {
     $script:shotLevels = $usedLevels   # 记住，下次从同一级别开始
     $limitNote = if ($maxBytes -ge 2000000000) { '不限' } else { ('上限约 {0} B' -f $maxBytes) }
     $resNote = if ($usedRes -lt 128) { ('{0} 宽+放大' -f $usedRes) } else { '原分辨率' }
-    if (-not $NoLog) { Log ("抓屏完成: 编码后 {0} 字节（{1}，量化 {2} 级，上限约 {3} B）" -f $script:frame.Length, $resNote, $usedLevels, $maxBytes) }
+    if (-not $NoLog) { Log ("抓屏完成: 编码后 {0} 字节（{1}，量化 {2} 级，{3}）" -f $script:frame.Length, $resNote, $usedLevels, $limitNote) }
 
     if ($script:frame.Length -gt $maxBytes * 1.4) {
         Log ("放弃发送: {0} B 远超安全上限 {1} B，发了也收不全，还会把板子卡住（需重进 display> 恢复）" -f $script:frame.Length, $maxBytes)
