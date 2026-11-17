@@ -22,7 +22,7 @@ $script:lowResW = 0
 
 # ---- 会话日志（文件 + 界面）----
 # 卡死时窗口可能不响应，但文件里的最后几行能告诉我们卡在哪一步
-$script:guiBuild = '2026-11-18z1'
+$script:guiBuild = '2026-11-19a'
 # 工具自身所在目录：直接用 powershell -File 跑时有 $PSScriptRoot；
 # 被打包程序托管运行（PowerShell SDK runspace）时 $PSScriptRoot 可能为空，退回当前目录。
 $script:toolDir = if ($PSScriptRoot) { $PSScriptRoot } else { (Get-Location).Path }
@@ -332,7 +332,7 @@ function New-PreviewBitmap {
 
 $form = New-Object System.Windows.Forms.Form
 $form.Text = 'LCD 图片/动图转换发送  (128x160 RGB565)'
-$form.ClientSize = New-Object System.Drawing.Size(660, 754)
+$form.ClientSize = New-Object System.Drawing.Size(660, 826)
 # 布局按 96 DPI 设计；进程是 DPI 感知的，必须让 WinForms 按比例缩放整个布局，
 # 否则在 125% 屏幕上控件按原始像素渲染 -> 文字塞不下（"启用"被截成"后"）。
 
@@ -383,12 +383,12 @@ $form.Controls.Add($lblAnim)
 $lblTip = New-Object System.Windows.Forms.Label
 $lblTip.Text = "使用顺序：`r`n1) 选图/拖图  2) 选缩放  3) 板子进 func>display>`r`n4) 点发送或播放"
 $lblTip.Location = New-Object System.Drawing.Point(14, 428)
-$lblTip.Size = New-Object System.Drawing.Size(270, 46)
+$lblTip.Size = New-Object System.Drawing.Size(270, 30)
 $form.Controls.Add($lblTip)
 
 $chkTop = New-Object System.Windows.Forms.CheckBox
 $chkTop.Text = '窗口置顶'
-$chkTop.Location = New-Object System.Drawing.Point(14, 478)
+$chkTop.Location = New-Object System.Drawing.Point(14, 462)
 $chkTop.Size = New-Object System.Drawing.Size(120, 24)
 $chkTop.Checked = $true
 $chkTop.Add_CheckedChanged({ $form.TopMost = $chkTop.Checked })
@@ -397,7 +397,7 @@ $form.TopMost = $true
 
 $btnExit = New-Object System.Windows.Forms.Button
 $btnExit.Text = '退出'
-$btnExit.Location = New-Object System.Drawing.Point(14, 510)
+$btnExit.Location = New-Object System.Drawing.Point(14, 494)
 $btnExit.Size = New-Object System.Drawing.Size(120, 32)
 $btnExit.Add_Click({ $form.Close() })
 $form.Controls.Add($btnExit)
@@ -405,8 +405,8 @@ $form.Controls.Add($btnExit)
 # ---- 色彩补偿（面板偏冷时用；量化成 RGB332 之前对 R/B 做增益）----
 $grpColor = New-Object System.Windows.Forms.GroupBox
 $grpColor.Text = '色彩补偿（面板偏冷时）'
-$grpColor.Location = New-Object System.Drawing.Point(14, 548)
-$grpColor.Size = New-Object System.Drawing.Size(266, 78)
+$grpColor.Location = New-Object System.Drawing.Point(14, 532)
+$grpColor.Size = New-Object System.Drawing.Size(266, 150)
 $form.Controls.Add($grpColor)
 
 $chkColor = New-Object System.Windows.Forms.CheckBox
@@ -416,85 +416,107 @@ $chkColor.Size = New-Object System.Drawing.Size(56, 22)
 $chkColor.Checked = $true
 $grpColor.Controls.Add($chkColor)
 
-$lblGainR = New-Object System.Windows.Forms.Label
-$lblGainR.Text = 'R x'
-$lblGainR.Location = New-Object System.Drawing.Point(64, 17)
-$lblGainR.Size = New-Object System.Drawing.Size(24, 18)
-$grpColor.Controls.Add($lblGainR)
-
-$txtGainR = New-Object System.Windows.Forms.TextBox
-$txtGainR.Text = '1.08'
-$txtGainR.Location = New-Object System.Drawing.Point(88, 14)
-$txtGainR.Size = New-Object System.Drawing.Size(44, 22)
-$grpColor.Controls.Add($txtGainR)
-
-$lblGainB = New-Object System.Windows.Forms.Label
-$lblGainB.Text = 'B x'
-$lblGainB.Location = New-Object System.Drawing.Point(140, 17)
-$lblGainB.Size = New-Object System.Drawing.Size(24, 18)
-$grpColor.Controls.Add($lblGainB)
-
-$txtGainB = New-Object System.Windows.Forms.TextBox
-$txtGainB.Text = '0.92'
-$txtGainB.Location = New-Object System.Drawing.Point(164, 14)
-$txtGainB.Size = New-Object System.Drawing.Size(44, 22)
-$grpColor.Controls.Add($txtGainB)
-
 $btnGainReset = New-Object System.Windows.Forms.Button
-$btnGainReset.Text = '1.0'
-$btnGainReset.Location = New-Object System.Drawing.Point(214, 13)
-$btnGainReset.Size = New-Object System.Drawing.Size(44, 23)
+$btnGainReset.Text = '复位'
+$btnGainReset.Location = New-Object System.Drawing.Point(196, 12)
+$btnGainReset.Size = New-Object System.Drawing.Size(60, 24)
 $grpColor.Controls.Add($btnGainReset)
+
+# 四条滑条：R 增益 / B 增益 / gamma / 亮度；拖动时实时更新预览
+$tbR      = New-Object System.Windows.Forms.TrackBar
+$tbB      = New-Object System.Windows.Forms.TrackBar
+$tbG      = New-Object System.Windows.Forms.TrackBar
+$tbBright = New-Object System.Windows.Forms.TrackBar
+
+$lblRTitle = New-Object System.Windows.Forms.Label
+$lblRTitle.Text = 'R'
+$lblRTitle.Location = New-Object System.Drawing.Point(6, 42)
+$lblRTitle.Size = New-Object System.Drawing.Size(14, 18)
+$grpColor.Controls.Add($lblRTitle)
+$tbR.Location = New-Object System.Drawing.Point(22, 38)
+$tbR.Size = New-Object System.Drawing.Size(180, 26)
+$tbR.Minimum = 50
+$tbR.Maximum = 150
+$tbR.TickFrequency = 10
+$tbR.Value = 108
+$grpColor.Controls.Add($tbR)
+$lblRVal = New-Object System.Windows.Forms.Label
+$lblRVal.Text = '1.08'
+$lblRVal.Location = New-Object System.Drawing.Point(206, 42)
+$lblRVal.Size = New-Object System.Drawing.Size(50, 18)
+$grpColor.Controls.Add($lblRVal)
+
+$lblBTitle = New-Object System.Windows.Forms.Label
+$lblBTitle.Text = 'B'
+$lblBTitle.Location = New-Object System.Drawing.Point(6, 68)
+$lblBTitle.Size = New-Object System.Drawing.Size(14, 18)
+$grpColor.Controls.Add($lblBTitle)
+$tbB.Location = New-Object System.Drawing.Point(22, 64)
+$tbB.Size = New-Object System.Drawing.Size(180, 26)
+$tbB.Minimum = 50
+$tbB.Maximum = 150
+$tbB.TickFrequency = 10
+$tbB.Value = 92
+$grpColor.Controls.Add($tbB)
+$lblBVal = New-Object System.Windows.Forms.Label
+$lblBVal.Text = '0.92'
+$lblBVal.Location = New-Object System.Drawing.Point(206, 68)
+$lblBVal.Size = New-Object System.Drawing.Size(50, 18)
+$grpColor.Controls.Add($lblBVal)
+
+$lblGTitle = New-Object System.Windows.Forms.Label
+$lblGTitle.Text = 'gamma'
+$lblGTitle.Location = New-Object System.Drawing.Point(2, 94)
+$lblGTitle.Size = New-Object System.Drawing.Size(44, 18)
+$grpColor.Controls.Add($lblGTitle)
+$tbG.Location = New-Object System.Drawing.Point(46, 90)
+$tbG.Size = New-Object System.Drawing.Size(156, 26)
+$tbG.Minimum = 50
+$tbG.Maximum = 250
+$tbG.TickFrequency = 25
+$tbG.Value = 100
+$grpColor.Controls.Add($tbG)
+$lblGVal = New-Object System.Windows.Forms.Label
+$lblGVal.Text = '1.00'
+$lblGVal.Location = New-Object System.Drawing.Point(206, 94)
+$lblGVal.Size = New-Object System.Drawing.Size(50, 18)
+$grpColor.Controls.Add($lblGVal)
+
+$lblBrTitle = New-Object System.Windows.Forms.Label
+$lblBrTitle.Text = '亮度'
+$lblBrTitle.Location = New-Object System.Drawing.Point(2, 120)
+$lblBrTitle.Size = New-Object System.Drawing.Size(40, 18)
+$grpColor.Controls.Add($lblBrTitle)
+$tbBright.Location = New-Object System.Drawing.Point(46, 116)
+$tbBright.Size = New-Object System.Drawing.Size(156, 26)
+$tbBright.Minimum = -64
+$tbBright.Maximum = 64
+$tbBright.TickFrequency = 16
+$tbBright.Value = 0
+$grpColor.Controls.Add($tbBright)
+$lblBrVal = New-Object System.Windows.Forms.Label
+$lblBrVal.Text = '0'
+$lblBrVal.Location = New-Object System.Drawing.Point(206, 120)
+$lblBrVal.Size = New-Object System.Drawing.Size(50, 18)
+$grpColor.Controls.Add($lblBrVal)
+
+$tbR.Add_Scroll({ $lblRVal.Text = ($tbR.Value / 100.0).ToString('0.00'); if (-not $script:playing -and $script:srcImg) { Show-FrameAt 0 } })
+$tbB.Add_Scroll({ $lblBVal.Text = ($tbB.Value / 100.0).ToString('0.00'); if (-not $script:playing -and $script:srcImg) { Show-FrameAt 0 } })
+$tbG.Add_Scroll({ $lblGVal.Text = ($tbG.Value / 100.0).ToString('0.00'); if (-not $script:playing -and $script:srcImg) { Show-FrameAt 0 } })
+$tbBright.Add_Scroll({ $lblBrVal.Text = [string]$tbBright.Value; if (-not $script:playing -and $script:srcImg) { Show-FrameAt 0 } })
 
 $chkColor.Add_CheckedChanged({ if (-not $script:playing -and $script:srcImg) { Show-FrameAt 0 } })
 $btnGainReset.Add_Click({
-    $txtGainR.Text = '1.00'
-    $txtGainB.Text = '1.00'
-    $txtGamma.Text = '1.00'
-    $txtBright.Text = '0'
+    $tbR.Value = 100; $tbB.Value = 100; $tbG.Value = 100; $tbBright.Value = 0
+    $lblRVal.Text = '1.00'; $lblBVal.Text = '1.00'; $lblGVal.Text = '1.00'; $lblBrVal.Text = '0'
     if (-not $script:playing -and $script:srcImg) { Show-FrameAt 0 }
 })
-$txtGainR.Add_Leave({ if (-not $script:playing -and $script:srcImg) { Show-FrameAt 0 } })
-$txtGainB.Add_Leave({ if (-not $script:playing -and $script:srcImg) { Show-FrameAt 0 } })
 
-# 第二行：gamma（补偿面板偏暗）与亮度偏移
-$lblGamma = New-Object System.Windows.Forms.Label
-$lblGamma.Text = 'G'
-$lblGamma.Location = New-Object System.Drawing.Point(6, 47)
-$lblGamma.Size = New-Object System.Drawing.Size(16, 18)
-$grpColor.Controls.Add($lblGamma)
-
-$txtGamma = New-Object System.Windows.Forms.TextBox
-$txtGamma.Text = '1.00'
-$txtGamma.Location = New-Object System.Drawing.Point(24, 44)
-$txtGamma.Size = New-Object System.Drawing.Size(40, 22)
-$grpColor.Controls.Add($txtGamma)
-
-$lblBright = New-Object System.Windows.Forms.Label
-$lblBright.Text = '亮度'
-$lblBright.Location = New-Object System.Drawing.Point(70, 47)
-$lblBright.Size = New-Object System.Drawing.Size(32, 18)
-$grpColor.Controls.Add($lblBright)
-
-$txtBright = New-Object System.Windows.Forms.TextBox
-$txtBright.Text = '0'
-$txtBright.Location = New-Object System.Drawing.Point(104, 44)
-$txtBright.Size = New-Object System.Drawing.Size(40, 22)
-$grpColor.Controls.Add($txtBright)
-
-$lblGammaTip = New-Object System.Windows.Forms.Label
-$lblGammaTip.Text = 'G>1 提亮中间调'
-$lblGammaTip.Location = New-Object System.Drawing.Point(150, 47)
-$lblGammaTip.Size = New-Object System.Drawing.Size(110, 18)
-$grpColor.Controls.Add($lblGammaTip)
-
-$txtGamma.Add_Leave({ if (-not $script:playing -and $script:srcImg) { Show-FrameAt 0 } })
-$txtBright.Add_Leave({ if (-not $script:playing -and $script:srcImg) { Show-FrameAt 0 } })
 
 # ---- 屏幕抓取（把电脑屏幕当前画面抓下来，按同样的缩放/量化/发送流程发出去）----
 $grpShot = New-Object System.Windows.Forms.GroupBox
 $grpShot.Text = '屏幕抓取'
-$grpShot.Location = New-Object System.Drawing.Point(14, 634)
+$grpShot.Location = New-Object System.Drawing.Point(14, 706)
 $grpShot.Size = New-Object System.Drawing.Size(266, 112)
 $form.Controls.Add($grpShot)
 
@@ -832,11 +854,11 @@ function Sync-BoardBaud {
 function Get-ColorGain {
     # 返回 R增益、B增益、gamma、亮度
     $rg = 1.0; $bg = 1.0; $gm = 1.0; $br = 0
-    if (-not $chkColor.Checked) { return @(1.0, 1.0, 1.0, 0) }
-    [void][double]::TryParse($txtGainR.Text, [ref]$rg)
-    [void][double]::TryParse($txtGainB.Text, [ref]$bg)
-    [void][double]::TryParse($txtGamma.Text, [ref]$gm)
-    [void][int]::TryParse($txtBright.Text, [ref]$br)
+    # 返回 R增益、B增益、gamma、亮度（都来自滑条）
+    $rg = $tbR.Value / 100.0
+    $bg = $tbB.Value / 100.0
+    $gm = $tbG.Value / 100.0
+    $br = $tbBright.Value
     if ($rg -le 0) { $rg = 1.0 }
     if ($bg -le 0) { $bg = 1.0 }
     if ($gm -le 0.05) { $gm = 1.0 }
