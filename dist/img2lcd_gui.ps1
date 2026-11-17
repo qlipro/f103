@@ -16,13 +16,14 @@ $script:hasSender = [bool]('F103Port' -as [type])
 $script:useLegacySend = $true
 # 抓屏时额外的色阶量化（0=不量化；抓屏用 4 级可再省 20~40% 字节）
 $script:frameLevels = 0
+$script:shotLevels = $null   # 上次抓屏选定的量化级别（锁存，避免色调跳动）
 # 抓屏降分辨率放大：>0 表示先缩到 lowResW 宽、再用最近邻放大回 128x160
 $script:lowResW = 0
 [System.Windows.Forms.Application]::EnableVisualStyles()
 
 # ---- 会话日志（文件 + 界面）----
 # 卡死时窗口可能不响应，但文件里的最后几行能告诉我们卡在哪一步
-$script:guiBuild = '2026-11-19b'
+$script:guiBuild = '2026-11-19c'
 # 工具自身所在目录：直接用 powershell -File 跑时有 $PSScriptRoot；
 # 被打包程序托管运行（PowerShell SDK runspace）时 $PSScriptRoot 可能为空，退回当前目录。
 $script:toolDir = if ($PSScriptRoot) { $PSScriptRoot } else { (Get-Location).Path }
@@ -956,10 +957,15 @@ function Grab-RegionAndSend {
         @(128, 0), @(128, 4), @(128, 3), @(128, 2),
         @(96, 2), @(64, 2), @(48, 2), @(32, 1)
     )
-    $usedLevels = 0
+    # 量化级别"锁住"：每次从上次用的级别开始试，而不是每次都从 0 级贪心搜索。
+    # 否则同一块区域会因画面复杂度的微小变化在 0 级和 4 级之间反复跳，
+    # 表现就是"整体色调有时候突然变了"。
+    $startLevels = if ($script:shotLevels -ne $null) { [int]$script:shotLevels } else { 0 }
+    $usedLevels = $startLevels
     $usedRes = 128
     try {
         foreach ($step in $ladder) {
+            if ($step[1] -lt $startLevels) { continue }   # 不往更轻的量化跳
             $script:lowResW = $step[0]
             $script:frameLevels = $step[1]
             Show-FrameAt 0
@@ -985,6 +991,7 @@ function Grab-RegionAndSend {
         $avgL = if ($nL -gt 0) { $sumL / $nL } else { 0 }
         if (-not $NoLog) { Log ("抓屏统计: 平均亮度 {0:N0}/255, 近黑像素 {1:N0}%" -f $avgL, (100.0 * $nBlack / [Math]::Max(1, $nL))) }
     }
+    $script:shotLevels = $usedLevels   # 记住，下次从同一级别开始
     $resNote = if ($usedRes -lt 128) { ('{0} 宽+放大' -f $usedRes) } else { '原分辨率' }
     if (-not $NoLog) { Log ("抓屏完成: 编码后 {0} 字节（{1}，量化 {2} 级，上限约 {3} B）" -f $script:frame.Length, $resNote, $usedLevels, $maxBytes) }
 
