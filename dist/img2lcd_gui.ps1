@@ -13,12 +13,12 @@ Add-Type -AssemblyName System.Drawing
 # 串口读写全在它的后台线程上，UI 线程零 I/O。
 # 直接 powershell -File 跑脚本时没有这个类型，自动退回同步发送路径。
 $script:hasSender = [bool]('F103Port' -as [type])
-$script:useLegacySend = $false
+$script:useLegacySend = $true
 [System.Windows.Forms.Application]::EnableVisualStyles()
 
 # ---- 会话日志（文件 + 界面）----
 # 卡死时窗口可能不响应，但文件里的最后几行能告诉我们卡在哪一步
-$script:guiBuild = '2026-11-17s'
+$script:guiBuild = '2026-11-17t'
 # 工具自身所在目录：直接用 powershell -File 跑时有 $PSScriptRoot；
 # 被打包程序托管运行（PowerShell SDK runspace）时 $PSScriptRoot 可能为空，退回当前目录。
 $script:toolDir = if ($PSScriptRoot) { $PSScriptRoot } else { (Get-Location).Path }
@@ -410,6 +410,7 @@ $chkLegacy = New-Object System.Windows.Forms.CheckBox
 $chkLegacy.Text = '旧发送（UI 线程分块，遇到花屏可试）'
 $chkLegacy.Location = New-Object System.Drawing.Point(6, 48)
 $chkLegacy.Size = New-Object System.Drawing.Size(254, 18)
+$chkLegacy.Checked = $true
 $grpShot.Controls.Add($chkLegacy)
 $chkLegacy.Add_CheckedChanged({
     $script:useLegacySend = [bool]$chkLegacy.Checked
@@ -1217,7 +1218,7 @@ function Send-CurrentFrame {
             Log ("发送 {0} 字节 -> {1} @ {2}" -f $script:frame.Length, $portName, $baudRate)
             $jag = New-Object 'byte[][]' 1
             $jag[0] = [byte[]]$script:frame
-            [F103Port]::Play($jag, 0, $false)
+            [F103Port]::Play($jag, 0, $false, [int]($baudRate * 0.075))
             $t0 = Get-Date
             while (-not $form.IsDisposed -and [F103Port]::Playing -and
                    ((Get-Date) - $t0).TotalMilliseconds -lt 5000) {
@@ -1298,7 +1299,11 @@ function Play-WithSender {
     $theoFps = if (($wireMs + $gap) -gt 0) { 1000.0 / ($wireMs + $gap) } else { 0 }
     Log ("链路预算: 平均 {0:N0} B/帧, 线路 {1:N1} ms, 理论上限 ~{2:N1} fps @ {3}" -f $avgB, $wireMs, $theoFps, $baudRate)
 
-    [F103Port]::Play($jag, $gap, $looping)
+    # 限速：实测整速推送会让板子 RX 溢出（花屏）。按波特率的 75% 给字节率上限，
+    # 让到达曲线平滑（老 UI 线程路径的自然节奏大约是 150 KB/s @ 2M）。
+    $rateCap = [int]($baudRate * 0.075)
+    Log ("后台发送限速: {0:N0} B/s（约 {1:N1} KB/s）" -f $rateCap, ($rateCap / 1024.0))
+    [F103Port]::Play($jag, $gap, $looping, $rateCap)
 
     $lastSent = -1
     $lastPreview = Get-Date

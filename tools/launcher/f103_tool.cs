@@ -17,6 +17,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.IO.Ports;
 using System.Management.Automation;
@@ -90,15 +91,23 @@ public static class F103Port
 
     public static void Play(byte[][] frames, int gapMs, bool loop)
     {
+        Play(frames, gapMs, loop, 0);
+    }
+
+    public static void Play(byte[][] frames, int gapMs, bool loop, int bytesPerSec)
+    {
         if (frames == null || frames.Length == 0) { return; }
         lock (_lock)
         {
             _list = frames;
             _gapMs = gapMs < 0 ? 0 : gapMs;
             _loop = loop;
+            _rate = bytesPerSec < 0 ? 0 : bytesPerSec;
             _playing = true;
         }
     }
+
+    private static int _rate;
 
     public static void StopPlay()
     {
@@ -121,8 +130,8 @@ public static class F103Port
             {
                 if (_sp.IsOpen)
                 {
-                    // 关键：关端口前必须等驱动把缓冲里的数据真正发出去，
-                    // 否则最后一帧会被截断（图显示不完整/花屏）。
+                    // ???????????????????????????????????????????????????????????????????????????
+                    // ???????????????????????????????????????????????????/????????????
                     try { _sp.BaseStream.Flush(); } catch { }
                     _sp.Close();
                 }
@@ -141,16 +150,34 @@ public static class F103Port
     // picture tears. Chunking + Yield gives the same pacing the old
     // PowerShell sender had (it called DoEvents between chunks), which is what
     // the board was tuned against.
-    private static void WriteFrame(byte[] frame)
+    private static void WriteFrame(byte[] frame, int rate)
     {
-        const int chunk = 4096;
         int len = frame.Length;
+        if (rate <= 0)
+        {
+            // ?????????
+            _sp.Write(frame, 0, len);
+            return;
+        }
+
+        // ???????????"? rate ????????"???????
+        // ??????????????? 1KB ? RX ????????
+        // ?????????????????????????????
+        const int chunk = 512;
+        Stopwatch sw = Stopwatch.StartNew();
+        int sent = 0;
         for (int off = 0; off < len; off += chunk)
         {
+            if (_quit) { return; }
             int n = len - off;
             if (n > chunk) { n = chunk; }
             _sp.Write(frame, off, n);
-            Thread.Sleep(0);
+            sent += n;
+            double dueMs = sent * 1000.0 / rate;
+            while (sw.Elapsed.TotalMilliseconds < dueMs)
+            {
+                Thread.Yield();
+            }
         }
     }
 
@@ -164,7 +191,8 @@ public static class F103Port
                 int gap;
                 bool loop;
                 bool playing;
-                lock (_lock) { list = _list; gap = _gapMs; loop = _loop; playing = _playing; }
+                int rate;
+                lock (_lock) { list = _list; gap = _gapMs; loop = _loop; playing = _playing; rate = _rate; }
 
                 if (!playing || list == null)
                 {
@@ -176,7 +204,7 @@ public static class F103Port
                 {
                     if (_quit) { return; }
                     lock (_lock) { if (!_playing) { return; } }
-                    WriteFrame(frame);
+                    WriteFrame(frame, rate);
                     Interlocked.Increment(ref _framesSent);
                     if (gap > 0)
                     {
@@ -211,9 +239,9 @@ public static class F103ToolLauncher
 
     private const int SW_HIDE = 0;
 
-    // WinForms 必须在 STA 线程上跑：否则 Control.AllowDrop 会抛
-    // "DragDrop registration failed"，窗口随后就会"未响应"。
-    // powershell.exe -File 默认就是 STA，托管宿主（PowerShell.Create）默认是 MTA。
+    // WinForms ????????? STA ????????????????????? Control.AllowDrop ??????
+    // "DragDrop registration failed"?????????????????????"?????????"???
+    // powershell.exe -File ???????????? STA??????????????????PowerShell.Create???????????? MTA???
     [STAThread]
     public static int Main(string[] args)
     {
