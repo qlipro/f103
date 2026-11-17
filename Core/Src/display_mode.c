@@ -156,6 +156,8 @@ static DMA_HandleTypeDef hdma_usart2_rx;
 static uint8_t  rx_dma_ready = 0;
 #endif
 
+#define USART_CR1_OVER8_BIT  (1u << 15)   /* F1 的 CR1 第 15 位：8 倍过采样 */
+
 static void uart_set_baud(uint32_t baud)
 {
     uint32_t pclk = HAL_RCC_GetPCLK1Freq();
@@ -165,10 +167,10 @@ static void uart_set_baud(uint32_t baud)
      * 上限变成 pclk/8 = 4.5M。3M 在 36MHz/8 下分频正好 1.5，零误差。 */
     if (baud * 16u > pclk) {
         uint32_t div = (pclk + baud * 4u) / (baud * 8u);      /* 四舍五入 */
-        huart2.Instance->CR1 |= USART_CR1_OVER8;
+        huart2.Instance->CR1 |= USART_CR1_OVER8_BIT;
         huart2.Instance->BRR = (uint16_t)((div & 0xFFF0u) | ((div & 0x0Fu) >> 1));
     } else {
-        huart2.Instance->CR1 &= ~USART_CR1_OVER8;
+        huart2.Instance->CR1 &= ~USART_CR1_OVER8_BIT;
         huart2.Instance->BRR = (uint16_t)UART_BRR_SAMPLING16(pclk, baud);
     }
 
