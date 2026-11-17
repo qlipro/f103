@@ -1081,8 +1081,9 @@ function Start-ContinuousCapture {
     $sp = $null
     $n = 0
     $tStart = Get-Date
+    $tLog = Get-Date
+    try {
         # 连续抓屏不再自动最小化：否则够不着画质/色彩控件；需要干净画面就把窗口挪出框选范围
-        }
         $sp = Open-Port $portName $baudRate
         $script:sp = $sp
         Log ("连续抓屏开始: ({0},{1}) {2}x{3} -> {4} @ {5}, 间隔 {6} ms" -f $rx, $ry, $rw, $rh, $portName, $baudRate, $gap)
