@@ -25,7 +25,7 @@ if ('LcdFrameEncoder' -as [type]) { [LcdFrameEncoder]::Dither = $false }
 
 # ---- 会话日志（文件 + 界面）----
 # 卡死时窗口可能不响应，但文件里的最后几行能告诉我们卡在哪一步
-$script:guiBuild = '2026-11-19h'
+$script:guiBuild = '2026-11-19i'
 # 工具自身所在目录：直接用 powershell -File 跑时有 $PSScriptRoot；
 # 被打包程序托管运行（PowerShell SDK runspace）时 $PSScriptRoot 可能为空，退回当前目录。
 $script:toolDir = if ($PSScriptRoot) { $PSScriptRoot } else { (Get-Location).Path }
@@ -536,7 +536,7 @@ $chkDither.Checked = $false
 $grpColor.Controls.Add($chkDither)
 
 $chkHalfRes = New-Object System.Windows.Forms.CheckBox
-$chkHalfRes.Text = '半分辨率（提帧率，画面变块状）'
+$chkHalfRes.Text = '限制帧大小（自动降质，提帧率）'
 $chkHalfRes.Location = New-Object System.Drawing.Point(6, 262)
 $chkHalfRes.Size = New-Object System.Drawing.Size(254, 20)
 $chkHalfRes.Checked = $false
@@ -556,7 +556,6 @@ $btnGainReset.Add_Click({
     $lblRVal.Text = '1.00'; $lblBVal.Text = '1.00'; $lblGVal.Text = '1.00'; $lblBrVal.Text = '0'
     if (-not $script:playing -and $script:srcImg) { Show-FrameAt 0 }
 })
-
 
 # ---- 屏幕抓取（把电脑屏幕当前画面抓下来，按同样的缩放/量化/发送流程发出去）----
 $grpShot = New-Object System.Windows.Forms.GroupBox
@@ -625,7 +624,6 @@ $btnPickRect.Add_Click({
     $txtRegion.Text = "{0},{1},{2},{3}" -f $r.X, $r.Y, $r.Width, $r.Height
     Grab-RegionAndSend -rx $r.X -ry $r.Y -rw $r.Width -rh $r.Height
 })
-
 
 $form.Add_FormClosing({
     # 只发停止信号，绝不在这里 Close/Dispose 串口：
@@ -970,7 +968,6 @@ function Grab-RegionAndSend {
         if ($hidSelf -and -not $form.IsDisposed) { $form.Show(); $form.Activate() }
     }
 
-
     if (-not $NoLog) { Log ("抓屏: 区域 ({0},{1}) {2}x{3}（屏幕 {4}x{5}）" -f $rx, $ry, $rw, $rh, $sb.Width, $sb.Height) }
 
     # 替换当前图片，走和载入图片完全一样的渲染 + 编码路径
@@ -1092,7 +1089,8 @@ function Start-ContinuousCapture {
             $tFrame = Get-Date
             # 不再限制连续抓屏的帧大小：限制会触发质量阶梯降质，表现为"连续发送时颜色被压平、
             # 整体偏蓝"。改为帧大小自由增长，用下面的 130 KB/s 限速控制节奏（代价是帧率自动下降）。
-            Grab-RegionAndSend -rx $rx -ry $ry -rw $rw -rh $rh -Quiet -AllowDuringPlay -NoLog -MaxBytes ([int](20000 * $baudRate / 2000000))
+            $mb = if ($chkHalfRes.Checked) { [int](10000 * $baudRate / 2000000) } else { [int](20000 * $baudRate / 2000000) }
+            Grab-RegionAndSend -rx $rx -ry $ry -rw $rw -rh $rh -Quiet -AllowDuringPlay -NoLog -MaxBytes $mb
             # 只抓+编码
             if (-not $script:frame) { break }
             try {
@@ -1275,7 +1273,6 @@ function Select-ScreenRect {
     return $null
 }
 
-
 function Show-FrameAt {
     param([int]$index)
 
@@ -1307,10 +1304,10 @@ function Show-FrameAt {
     } else {
         $script:convBmp = New-ConvertedBitmap -img $script:srcImg -fit $fit
     }
-    $effLowW = if ($chkHalfRes.Checked) { 64 } else { $script:lowResW }
-    if ($effLowW -gt 0 -and $effLowW -lt $W) {
+    if ($script:lowResW -gt 0 -and $script:lowResW -lt $W) {
+
         # 降分辨率再最近邻放大：画面变"块状"，但相邻像素重复 -> RLE 更省字节
-        $sw = $effLowW
+        $sw = $script:lowResW
         $sh = [int]($sw * $H / $W)
         if ($sh -lt 1) { $sh = 1 }
         $small = New-Object System.Drawing.Bitmap($sw, $sh, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
