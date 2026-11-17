@@ -23,7 +23,7 @@ $script:lowResW = 0
 
 # ---- 会话日志（文件 + 界面）----
 # 卡死时窗口可能不响应，但文件里的最后几行能告诉我们卡在哪一步
-$script:guiBuild = '2026-11-19d'
+$script:guiBuild = '2026-11-19e'
 # 工具自身所在目录：直接用 powershell -File 跑时有 $PSScriptRoot；
 # 被打包程序托管运行（PowerShell SDK runspace）时 $PSScriptRoot 可能为空，退回当前目录。
 $script:toolDir = if ($PSScriptRoot) { $PSScriptRoot } else { (Get-Location).Path }
@@ -1049,7 +1049,10 @@ function Start-ContinuousCapture {
         while ($script:playing -and -not $form.IsDisposed) {
             $tFrame = Get-Date
             Grab-RegionAndSend -rx $rx -ry $ry -rw $rw -rh $rh -Quiet -AllowDuringPlay -NoLog `
-                -MaxBytes ([int](10000 * $baudRate / 2000000))   # 连续抓屏硬顶 10KB/帧
+                # 不再对连续抓屏做帧大小限制：限制会触发质量阶梯降质，表现为"连续发送时
+                # 颜色被压平、整体偏蓝"。改为让帧大小自由增长，用下面的 130 KB/s 限速
+                # 去控制节奏 —— 代价是帧率自动下降，但颜色和静态图完全一致。
+                -MaxBytes ([int](20000 * $baudRate / 2000000))
             # 只抓+编码
             if (-not $script:frame) { break }
             try {
