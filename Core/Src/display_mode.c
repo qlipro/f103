@@ -49,7 +49,7 @@ volatile uint8_t display_mode_request = 0;
 
 #define DISP_HDR_LEN   8
 #define DISP_CHUNK     256
-#define DISP_RX_BUF    1024
+#define DISP_RX_BUF    1536
 #define DISP_OUT_BUF   512
 
 /* 展示模式波特率。默认 2M（2026-11-17 实测通过：n/f/o/v 全 0，板子跟得上）。
@@ -107,6 +107,7 @@ static uint16_t rx_last_head = 0;
 
 static uint8_t  disp_active = 0;
 static uint8_t  streaming   = 0;
+static uint32_t last_frame_ms = 0;       /* 半帧超时用：最后一次收到字节的时刻 */
 static uint8_t  hdr[DISP_HDR_LEN];
 static uint8_t  hdr_len     = 0;
 static uint16_t img_w       = 0;
@@ -125,7 +126,9 @@ static uint8_t  pend_col    = 0;
 
 /* 分带原子刷新状态（仅 v2 使用）。存 RGB565 大端字节，直接喂 DMA */
 #if DISP_BAND_ROWS > 0
-static uint8_t  band_buf[DISP_BAND_PX * 2];
+static uint8_t  band_buf [DISP_BAND_PX * 2];
+static uint8_t  band_buf2[DISP_BAND_PX * 2];   /* 双缓冲：一块在 DMA，一块在解码 */
+static uint8_t *band_p = band_buf;             /* 当前正在填充的那块 */
 static uint16_t band_px      = 0;     /* 每带像素数 = band_rows * img_w */
 static uint16_t band_fill    = 0;     /* 本带已存像素数 */
 #endif
@@ -337,19 +340,23 @@ static uint16_t px332_to_565(uint8_t c)
  * 现在每帧只设一次窗口，40 条带合计 ~19ms，1.5M/2M 都有充足余量。 */
 static void band_flush(void)
 {
+    uint32_t guard = 0;
+
     if (band_fill == 0) {
         return;
+    }
+
+    /* 先等上一块发完（它用的是另一块缓冲），再启动这一块 */
+    while (!spi_ready() && ++guard < 2000000u) {
     }
 
     DC_SET1();
     CS_SET0();
 
-    if (HAL_SPI_Transmit_DMA(&hspi2, band_buf, (uint16_t)(band_fill * 2u)) == HAL_OK) {
-        uint32_t guard = 0;
-
-        /* 等 DMA 完成（0.46ms 左右）。带上限，避免 SPI/DMA 出岔子时死等 */
-        while (!spi_ready() && ++guard < 2000000u) {
-        }
+    if (HAL_SPI_Transmit_DMA(&hspi2, band_p, (uint16_t)(band_fill * 2u)) == HAL_OK) {
+        /* 立刻换到另一块缓冲继续解码，不再死等 DMA。
+         * 原来每带空等 0.46ms，一帧 40 带 = 18ms 空窗，RX 环就是在这时溢出的 */
+        band_p = (band_p == band_buf) ? band_buf2 : band_buf;
     }
 
     band_fill = 0;
@@ -367,8 +374,8 @@ static uint8_t out_px332(uint8_t c)
         band_flush();
     }
     v = px332_to_565(c);
-    band_buf[band_fill * 2u] = (uint8_t)(v >> 8);
-    band_buf[band_fill * 2u + 1u] = (uint8_t)v;
+    band_p[band_fill * 2u] = (uint8_t)(v >> 8);
+    band_p[band_fill * 2u + 1u] = (uint8_t)v;
     band_fill++;
     return 1;
 #else
@@ -409,7 +416,7 @@ static uint8_t dec_step(void)
         if (n > (total_px - done_px)) {
             n = total_px - done_px;
         }
-        p = &band_buf[band_fill * 2u];
+        p = &band_p[band_fill * 2u];
         for (i = 0; i < n; i++) {
             *p++ = hi;
             *p++ = lo;
@@ -570,6 +577,7 @@ void Display_Enter(void)
     out_r = 0;
 #if DISP_BAND_ROWS > 0
     band_fill = 0;
+    band_p = band_buf;
     band_px = 0;
 #endif
 
@@ -668,7 +676,33 @@ void Display_Poll(void)
     return;
 #else
     rx_update();
+    rx_update();
     rx_line_errors();
+
+    /* 半帧超时：万一只收到半截帧（拔线、工具崩、发送被打断），板子会一直等后续像素，
+     * 之后所有正常帧都被当成这帧的像素吞掉（表现为"屏不动"）。
+     * 300ms 收不到新字节就丢弃当前帧，回到找帧头状态。 */
+    if (streaming) {
+        if (rx_count() > 0) {
+            last_frame_ms = HAL_GetTick();
+        } else if (last_frame_ms != 0 && (HAL_GetTick() - last_frame_ms) > 300u) {
+            streaming = 0;
+            hdr_len = 0;
+            left_bytes = 0;
+            done_px = 0;
+            frame_done = 0;
+            rle_state = 0;
+            run_left = 0;
+            pend_px = 0;
+#if DISP_BAND_ROWS > 0
+            band_fill = 0;
+            band_p = band_buf;
+#endif
+            last_frame_ms = 0;
+        }
+    } else {
+        last_frame_ms = 0;
+    }
 
     if (!streaming) {
         while (rx_peek(&b)) {
@@ -723,6 +757,7 @@ void Display_Poll(void)
                     band_px = (uint16_t)(rows * img_w);
                 }
                 band_fill = 0;
+                band_p = band_buf;
 #endif
 
                 while (!spi_ready()) {

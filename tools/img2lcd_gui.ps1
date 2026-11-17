@@ -22,7 +22,7 @@ $script:lowResW = 0
 
 # ---- 会话日志（文件 + 界面）----
 # 卡死时窗口可能不响应，但文件里的最后几行能告诉我们卡在哪一步
-$script:guiBuild = '2026-11-18i'
+$script:guiBuild = '2026-11-18j'
 # 工具自身所在目录：直接用 powershell -File 跑时有 $PSScriptRoot；
 # 被打包程序托管运行（PowerShell SDK runspace）时 $PSScriptRoot 可能为空，退回当前目录。
 $script:toolDir = if ($PSScriptRoot) { $PSScriptRoot } else { (Get-Location).Path }
@@ -575,7 +575,7 @@ $lblGap.Size = New-Object System.Drawing.Size(50, 20)
 $grpAnim.Controls.Add($lblGap)
 
 $txtGap = New-Object System.Windows.Forms.TextBox
-$txtGap.Text = '0'
+$txtGap.Text = '2'   # 默认留 2ms 缝：板子每帧要解 8KB 左右，完全无缝时偶发撕裂
 $txtGap.Location = New-Object System.Drawing.Point(64, 21)
 $txtGap.Size = New-Object System.Drawing.Size(50, 24)
 $grpAnim.Controls.Add($txtGap)
