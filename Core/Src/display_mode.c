@@ -77,8 +77,8 @@ static uint32_t err_ore = 0;
  * 展示模式**重新进入**（按键退出再进）会回到编译默认档 —— 这也是两边速率
  * 对不上时的复位办法：按一下按键退出、再进 display> 即可。 */
 #define DISP_CTL_MARK  0x5Au
-static const uint32_t disp_baud_table[4] = {
-    921600u, 1152000u, 1500000u, 2000000u
+static const uint32_t disp_baud_table[5] = {
+        921600u, 1152000u, 1500000u, 2000000u, 3000000u
 };
 static uint32_t disp_baud  = DISP_BAUD_FAST;
 static uint8_t  ctl_left   = 0;   /* 控制包还差几个字节 */
@@ -158,8 +158,19 @@ static uint8_t  rx_dma_ready = 0;
 
 static void uart_set_baud(uint32_t baud)
 {
+    uint32_t pclk = HAL_RCC_GetPCLK1Freq();
+
     huart2.Init.BaudRate = baud;
-    huart2.Instance->BRR = (uint16_t)UART_BRR_SAMPLING16(HAL_RCC_GetPCLK1Freq(), baud);
+    /* 16 倍过采样下上限是 pclk/16 = 2.25M；更高的档位必须切到 8 倍过采样(OVER8)，
+     * 上限变成 pclk/8 = 4.5M。3M 在 36MHz/8 下分频正好 1.5，零误差。 */
+    if (baud * 16u > pclk) {
+        uint32_t div = (pclk + baud * 4u) / (baud * 8u);      /* 四舍五入 */
+        huart2.Instance->CR1 |= USART_CR1_OVER8;
+        huart2.Instance->BRR = (uint16_t)((div & 0xFFF0u) | ((div & 0x0Fu) >> 1));
+    } else {
+        huart2.Instance->CR1 &= ~USART_CR1_OVER8;
+        huart2.Instance->BRR = (uint16_t)UART_BRR_SAMPLING16(pclk, baud);
+    }
 
     while (huart2.Instance->SR & USART_SR_RXNE) {
         (void)huart2.Instance->DR;
@@ -801,7 +812,7 @@ void Display_Poll(void)
 
             /* 控制包：改波特率（不重烧固件） */
             if (done == 2) {
-                if (ctl_idx < 4) {
+                if (ctl_idx < 5) {
                     disp_baud = disp_baud_table[ctl_idx];
                     uart_set_baud(disp_baud);
                 }
