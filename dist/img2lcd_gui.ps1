@@ -22,7 +22,7 @@ $script:lowResW = 0
 
 # ---- 会话日志（文件 + 界面）----
 # 卡死时窗口可能不响应，但文件里的最后几行能告诉我们卡在哪一步
-$script:guiBuild = '2026-11-17x'
+$script:guiBuild = '2026-11-17y'
 # 工具自身所在目录：直接用 powershell -File 跑时有 $PSScriptRoot；
 # 被打包程序托管运行（PowerShell SDK runspace）时 $PSScriptRoot 可能为空，退回当前目录。
 $script:toolDir = if ($PSScriptRoot) { $PSScriptRoot } else { (Get-Location).Path }
@@ -786,6 +786,20 @@ function Grab-RegionAndSend {
     } finally {
         $script:frameLevels = 0
         $script:lowResW = 0
+    }
+    # 采样亮度：抓到的如果本来就是暗画面，屏上看着就像"没显示"
+    if ($script:convBmp) {
+        $sumL = 0.0; $nL = 0; $nBlack = 0
+        for ($yy = 0; $yy -lt $H; $yy += 8) {
+            for ($xx = 0; $xx -lt $W; $xx += 8) {
+                $c = $script:convBmp.GetPixel($xx, $yy)
+                $l = 0.299 * $c.R + 0.587 * $c.G + 0.114 * $c.B
+                $sumL += $l; $nL++
+                if ($l -lt 10) { $nBlack++ }
+            }
+        }
+        $avgL = if ($nL -gt 0) { $sumL / $nL } else { 0 }
+        Log ("抓屏统计: 平均亮度 {0:N0}/255, 近黑像素 {1:N0}%" -f $avgL, (100.0 * $nBlack / [Math]::Max(1, $nL)))
     }
     $resNote = if ($usedRes -lt 128) { ('{0} 宽+放大' -f $usedRes) } else { '原分辨率' }
     Log ("抓屏完成: 编码后 {0} 字节（{1}，量化 {2} 级，上限约 {3} B）" -f $script:frame.Length, $resNote, $usedLevels, $maxBytes)
