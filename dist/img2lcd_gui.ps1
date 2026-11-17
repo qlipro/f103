@@ -22,7 +22,7 @@ $script:lowResW = 0
 
 # ---- 会话日志（文件 + 界面）----
 # 卡死时窗口可能不响应，但文件里的最后几行能告诉我们卡在哪一步
-$script:guiBuild = '2026-11-18c'
+$script:guiBuild = '2026-11-18e'
 # 工具自身所在目录：直接用 powershell -File 跑时有 $PSScriptRoot；
 # 被打包程序托管运行（PowerShell SDK runspace）时 $PSScriptRoot 可能为空，退回当前目录。
 $script:toolDir = if ($PSScriptRoot) { $PSScriptRoot } else { (Get-Location).Path }
@@ -198,9 +198,12 @@ $script:sp          = $null
 # ---------------- 图像处理 ----------------
 
 function New-ConvertedBitmap {
-    param([System.Drawing.Image]$img, [string]$fit)
+    # TW/TH 是目标画布尺寸，默认就是面板 128x160；旋转横屏时会传 160x128。
+    param([System.Drawing.Image]$img, [string]$fit, [int]$TW = 0, [int]$TH = 0)
+    if ($TW -le 0) { $TW = $W }
+    if ($TH -le 0) { $TH = $H }
 
-    $bmp = New-Object System.Drawing.Bitmap($W, $H, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
+    $bmp = New-Object System.Drawing.Bitmap($TW, $TH, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
     $g = [System.Drawing.Graphics]::FromImage($bmp)
     try {
         $g.Clear([System.Drawing.Color]::Black)
@@ -210,19 +213,19 @@ function New-ConvertedBitmap {
 
         switch ($fit) {
             'stretch' {
-                $g.DrawImage($img, 0, 0, $W, $H)
+                $g.DrawImage($img, 0, 0, $TW, $TH)
             }
             'fit' {
-                $s = [Math]::Min($W / $img.Width, $H / $img.Height)
+                $s = [Math]::Min($TW / $img.Width, $TH / $img.Height)
                 $dw = [int][Math]::Round($img.Width * $s)
                 $dh = [int][Math]::Round($img.Height * $s)
-                $g.DrawImage($img, [int](($W - $dw) / 2), [int](($H - $dh) / 2), $dw, $dh)
+                $g.DrawImage($img, [int](($TW - $dw) / 2), [int](($TH - $dh) / 2), $dw, $dh)
             }
             'fill' {
-                $s = [Math]::Max($W / $img.Width, $H / $img.Height)
+                $s = [Math]::Max($TW / $img.Width, $TH / $img.Height)
                 $dw = [int][Math]::Round($img.Width * $s)
                 $dh = [int][Math]::Round($img.Height * $s)
-                $g.DrawImage($img, [int](($W - $dw) / 2), [int](($H - $dh) / 2), $dw, $dh)
+                $g.DrawImage($img, [int](($TW - $dw) / 2), [int](($TH - $dh) / 2), $dw, $dh)
             }
         }
     } finally {
@@ -599,10 +602,17 @@ $grpAnim.Controls.Add($btnStop)
 
 $chkCompress = New-Object System.Windows.Forms.CheckBox
 $chkCompress.Text = '压缩'
-$chkCompress.Location = New-Object System.Drawing.Point(240, 47)
+$chkCompress.Location = New-Object System.Drawing.Point(150, 47)
 $chkCompress.Size = New-Object System.Drawing.Size(90, 24)
 $chkCompress.Checked = $true
 $grpAnim.Controls.Add($chkCompress)
+
+$chkRotate = New-Object System.Windows.Forms.CheckBox
+$chkRotate.Text = '旋转90°(横屏)'
+$chkRotate.Location = New-Object System.Drawing.Point(212, 47)
+$chkRotate.Size = New-Object System.Drawing.Size(120, 24)
+$chkRotate.Add_CheckedChanged({ if (-not $script:playing -and $script:srcImg) { Show-FrameAt 0 } })
+$grpAnim.Controls.Add($chkRotate)
 
 $btnSend = New-Object System.Windows.Forms.Button
 $btnSend.Text = '发送当前帧'
@@ -766,7 +776,10 @@ function Grab-RegionAndSend {
     # 板子一直等，表现为"屏不动"，之后还会卡住直到重进 display>）。
     # 这里按波特率估一个安全上限，超了就一级级加重量化，直到能收下。
     $baudNow = Get-BaudRate
-    $maxBytes = [int](7000 * $baudNow / 2000000)   # 2M 约 7KB，1.5M 约 5.2KB
+    # 安全上限：之前取 7KB 是按"帧太大被拒"的假设定的，后来实测证明那个假设错了
+    # （动图平均 16036 B/帧在 2M 下正常播放，抓屏失败的真正原因是帧头 219x152）。
+    # 现按实测放宽到 14KB（2M），质量阶梯因此很少需要降质。
+    $maxBytes = [int](14000 * $baudNow / 2000000)   # 2M 约 14KB，1.5M 约 10.5KB
 
     # 质量阶梯：先保画质，装不下再逐级加重量化，最后才降分辨率（缩到 64/48/32 宽再放大）。
     # 屏幕内容的色阶太多，RLE 压不动，单帧能到 17KB；而板子 2M 下大约只能收 7KB，
@@ -945,7 +958,22 @@ function Show-FrameAt {
     if ($script:convBmp) { $script:convBmp.Dispose(); $script:convBmp = $null }
     $pic.Image = $null
 
-    $script:convBmp = New-ConvertedBitmap -img $script:srcImg -fit $fit
+    if ($chkRotate.Checked) {
+        # 横屏：先按 160x128 横向排版，再整体顺时针转 90° 放进 128x160 画布。
+        # 设备侧着拿看到的就是正的横屏画面，而且不裁切内容。
+        $tmp = New-ConvertedBitmap -img $script:srcImg -fit $fit -TW $H -TH $W
+        $script:convBmp = New-Object System.Drawing.Bitmap($W, $H, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
+        $gr = [System.Drawing.Graphics]::FromImage($script:convBmp)
+        $gr.Clear([System.Drawing.Color]::Black)
+        $gr.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::NearestNeighbor
+        $gr.TranslateTransform($W, 0)
+        $gr.RotateTransform(90)
+        $gr.DrawImage($tmp, 0, 0, $H, $W)
+        $gr.Dispose()
+        $tmp.Dispose()
+    } else {
+        $script:convBmp = New-ConvertedBitmap -img $script:srcImg -fit $fit
+    }
     if ($script:lowResW -gt 0 -and $script:lowResW -lt $W) {
         # 降分辨率再最近邻放大：画面变"块状"，但相邻像素重复 -> RLE 更省字节
         $sw = $script:lowResW
@@ -1336,7 +1364,7 @@ function Send-CurrentFrame {
                 throw ("打开串口失败: " + [F103Port]::LastError)
             }
             Log ("发送 {0} 字节 -> {1} @ {2}" -f $script:frame.Length, $portName, $baudRate)
-        $limitWarn = [int](7000 * $baudRate / 2000000)
+        $limitWarn = [int](14000 * $baudRate / 2000000)
         if ($script:frame.Length -gt $limitWarn) {
             Log ("警告: 帧 {0} B 超过安全上限约 {1} B，板子可能收不全" -f $script:frame.Length, $limitWarn)
         }
@@ -1358,7 +1386,7 @@ function Send-CurrentFrame {
             $sp = Open-Port $portName $baudRate
             $script:sp = $sp
             Log ("发送 {0} 字节 -> {1} @ {2}" -f $script:frame.Length, $portName, $baudRate)
-        $limitWarn = [int](7000 * $baudRate / 2000000)
+        $limitWarn = [int](14000 * $baudRate / 2000000)
         if ($script:frame.Length -gt $limitWarn) {
             Log ("警告: 帧 {0} B 超过安全上限约 {1} B，板子可能收不全" -f $script:frame.Length, $limitWarn)
         }
