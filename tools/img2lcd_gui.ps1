@@ -1,0 +1,1184 @@
+﻿param(
+    [string]$Image = '',
+    [string]$Port  = '',
+    [int]$Baud     = 2000000,
+    [int]$VideoFps = 2,
+    [switch]$SelfTest
+)
+
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName System.Drawing
+[System.Windows.Forms.Application]::EnableVisualStyles()
+
+# ---- 会话日志（文件 + 界面）----
+# 卡死时窗口可能不响应，但文件里的最后几行能告诉我们卡在哪一步
+$script:guiBuild = '2026-11-17j'
+$script:logFile  = Join-Path $PSScriptRoot 'img2lcd_gui.log'
+try {
+    if ((Test-Path -LiteralPath $script:logFile) -and
+        ((Get-Item -LiteralPath $script:logFile).Length -gt 512KB)) {
+        Move-Item -LiteralPath $script:logFile -Destination ($script:logFile + '.old') -Force
+    }
+    # 新文件补一个 BOM，记事本才会按 UTF-8 打开（否则中文是乱码）
+    if (-not (Test-Path -LiteralPath $script:logFile)) {
+        [System.IO.File]::WriteAllText($script:logFile, [string][char]0xFEFF)
+    }
+    [System.IO.File]::AppendAllText($script:logFile,
+        ("`r`n===== session {0} build {1} =====`r`n" -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $script:guiBuild))
+} catch { }
+
+# 兜底：UI 线程上漏网的异常只在控制台/日志里报，绝不弹模态框。
+# 主窗口是“窗口置顶”，模态框会被它盖住 -> 表现就是窗口关不掉、点任务栏也回不来。
+[System.Windows.Forms.Application]::SetUnhandledExceptionMode(
+    [System.Windows.Forms.UnhandledExceptionMode]::CatchException)
+[System.Windows.Forms.Application]::add_ThreadException({
+    param($sender, $e)
+    $msg = $e.Exception.Message
+    Write-Host ("[unhandled UI exception] " + $msg)
+    try {
+        $lg = Get-Variable -Name log -Scope Script -ErrorAction SilentlyContinue
+        if ($lg -and $lg.Value -and -not $lg.Value.IsDisposed) {
+            $lg.Value.AppendText(("[{0}] [unhandled] {1}`r`n" -f (Get-Date -Format 'HH:mm:ss'), $msg))
+        }
+    } catch { }
+})
+
+# 帧编码器：RGB332 / RLE / v1 RGB565，C# 编译执行，避免 PowerShell 逐像素太慢
+$encSrc = @"
+using System;
+using System.Collections.Generic;
+
+public static class LcdFrameEncoder
+{
+    // mode: 0=raw332, 1=rle332, 2=v1 RGB565
+    public static byte[] Build(byte[] bgra, int w, int h, int stride, bool compress,
+                               double rGain, double bGain)
+    {
+        byte[] px = new byte[w * h];
+        for (int y = 0; y < h; y++)
+        {
+            int baseI = y * stride;
+            for (int x = 0; x < w; x++)
+            {
+                int i = baseI + x * 4;
+                byte b = bgra[i];
+                byte g = bgra[i + 1];
+                byte r = bgra[i + 2];
+                // 色彩补偿：面板偏冷时把 R 拉高、B 压低（系数由界面给，1.0 = 不补偿）
+                int rr = (int)(r * rGain); if (rr > 255) rr = 255; else if (rr < 0) rr = 0;
+                int bb = (int)(b * bGain); if (bb > 255) bb = 255; else if (bb < 0) bb = 0;
+                px[y * w + x] = (byte)(((rr >> 5) << 5) | ((g >> 5) << 2) | (bb >> 6));
+            }
+        }
+
+        byte[] payload;
+        int mode;
+
+        if (compress)
+        {
+            List<byte> rle = new List<byte>(w * h);
+            int i = 0;
+            while (i < px.Length)
+            {
+                byte c = px[i];
+                int run = 1;
+                while (i + run < px.Length && px[i + run] == c && run < 255) run++;
+                rle.Add((byte)run);
+                rle.Add(c);
+                i += run;
+            }
+            if (rle.Count < px.Length) { payload = rle.ToArray(); mode = 1; }
+            else { payload = px; mode = 0; }
+        }
+        else
+        {
+            payload = new byte[w * h * 2];
+            for (int i = 0; i < px.Length; i++)
+            {
+                byte c = px[i];
+                int r3 = (c >> 5) & 7;
+                int g3 = (c >> 2) & 7;
+                int b2 = c & 3;
+                int r5 = (r3 << 2) | (r3 >> 1);
+                int g6 = (g3 << 3) | g3;
+                int b5 = (b2 << 3) | (b2 << 1) | (b2 >> 1);
+                int v = (r5 << 11) | (g6 << 5) | b5;
+                payload[i * 2] = (byte)(v >> 8);
+                payload[i * 2 + 1] = (byte)v;
+            }
+            mode = 2;
+        }
+
+        byte[] frame = new byte[8 + payload.Length];
+        frame[0] = (byte)'L';
+        frame[1] = (byte)'F';
+        if (mode == 2)
+        {
+            frame[2] = (byte)'1';
+            frame[3] = (byte)'M';
+        }
+        else
+        {
+            frame[2] = (byte)'2';
+            frame[3] = (byte)mode;
+        }
+        frame[4] = (byte)(w & 0xFF);
+        frame[5] = (byte)((w >> 8) & 0xFF);
+        frame[6] = (byte)(h & 0xFF);
+        frame[7] = (byte)((h >> 8) & 0xFF);
+        Buffer.BlockCopy(payload, 0, frame, 8, payload.Length);
+        return frame;
+    }
+}
+"@
+if (-not ('LcdFrameEncoder' -as [type])) {
+    Add-Type -TypeDefinition $encSrc -Language CSharp
+}
+
+$W = 128
+$H = 160
+$SCALE = 2
+
+$script:srcImg      = $null
+$script:gifDim      = $null
+$script:frameCount  = 1
+$script:frameDelays = @()
+$script:convBmp     = $null
+$script:pvBmp       = $null
+$script:frame       = $null
+$script:playing     = $false
+$script:sp          = $null
+
+# ---------------- 图像处理 ----------------
+
+function New-ConvertedBitmap {
+    param([System.Drawing.Image]$img, [string]$fit)
+
+    $bmp = New-Object System.Drawing.Bitmap($W, $H, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
+    $g = [System.Drawing.Graphics]::FromImage($bmp)
+    try {
+        $g.Clear([System.Drawing.Color]::Black)
+        $g.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+        $g.PixelOffsetMode = [System.Drawing.Drawing2D.PixelOffsetMode]::HighQuality
+        $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::HighQuality
+
+        switch ($fit) {
+            'stretch' {
+                $g.DrawImage($img, 0, 0, $W, $H)
+            }
+            'fit' {
+                $s = [Math]::Min($W / $img.Width, $H / $img.Height)
+                $dw = [int][Math]::Round($img.Width * $s)
+                $dh = [int][Math]::Round($img.Height * $s)
+                $g.DrawImage($img, [int](($W - $dw) / 2), [int](($H - $dh) / 2), $dw, $dh)
+            }
+            'fill' {
+                $s = [Math]::Max($W / $img.Width, $H / $img.Height)
+                $dw = [int][Math]::Round($img.Width * $s)
+                $dh = [int][Math]::Round($img.Height * $s)
+                $g.DrawImage($img, [int](($W - $dw) / 2), [int](($H - $dh) / 2), $dw, $dh)
+            }
+        }
+    } finally {
+        $g.Dispose()
+    }
+    return $bmp
+}
+
+function Get-FrameBytes {
+    param([System.Drawing.Bitmap]$bmp, [bool]$compress = $true,
+          [double]$rGain = 1.0, [double]$bGain = 1.0)
+
+    $rect = New-Object System.Drawing.Rectangle(0, 0, $W, $H)
+    $data = $bmp.LockBits($rect, [System.Drawing.Imaging.ImageLockMode]::ReadOnly, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
+    try {
+        $stride = $data.Stride
+        $raw = New-Object byte[] ([Math]::Abs($stride) * $H)
+        [System.Runtime.InteropServices.Marshal]::Copy($data.Scan0, $raw, 0, $raw.Length)
+    } finally {
+        $bmp.UnlockBits($data)
+    }
+
+    if ($stride -lt 0) {
+        $fixed = New-Object byte[] $raw.Length
+        $rowBytes = [Math]::Abs($stride)
+        for ($y = 0; $y -lt $H; $y++) {
+            [Array]::Copy($raw, ($H - 1 - $y) * $rowBytes, $fixed, $y * $rowBytes, $rowBytes)
+        }
+        $raw = $fixed
+        $stride = $rowBytes
+    }
+
+    return [LcdFrameEncoder]::Build($raw, $W, $H, $stride, $compress, $rGain, $bGain)
+}
+
+function New-PreviewBitmap {
+    param([System.Drawing.Bitmap]$bmp, [int]$scale)
+
+    $pw = $W * $scale
+    $ph = $H * $scale
+    $pv = New-Object System.Drawing.Bitmap($pw, $ph, [System.Drawing.Imaging.PixelFormat]::Format24bppRgb)
+    $g = [System.Drawing.Graphics]::FromImage($pv)
+    try {
+        $g.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::NearestNeighbor
+        $g.PixelOffsetMode = [System.Drawing.Drawing2D.PixelOffsetMode]::Half
+        $g.DrawImage($bmp, 0, 0, $pw, $ph)
+    } finally {
+        $g.Dispose()
+    }
+    return $pv
+}
+
+# ---------------- 界面 ----------------
+
+$form = New-Object System.Windows.Forms.Form
+$form.Text = 'LCD 图片/动图转换发送  (128x160 RGB565)'
+$form.ClientSize = New-Object System.Drawing.Size(660, 640)
+$form.StartPosition = 'CenterScreen'
+$form.AllowDrop = $true
+$form.FormBorderStyle = 'FixedSingle'
+$form.MaximizeBox = $false
+$form.ShowInTaskbar = $true
+$form.Add_Shown({
+    $form.Activate()
+    $form.BringToFront()
+})
+
+$picW = $W * $SCALE
+$picH = $H * $SCALE
+
+$pic = New-Object System.Windows.Forms.PictureBox
+$pic.Location = New-Object System.Drawing.Point(14, 14)
+$pic.Size = New-Object System.Drawing.Size($picW, $picH)
+$pic.BorderStyle = 'FixedSingle'
+$pic.SizeMode = 'Zoom'
+$pic.BackColor = [System.Drawing.Color]::Black
+$pic.AllowDrop = $true
+$form.Controls.Add($pic)
+
+$lblPreview = New-Object System.Windows.Forms.Label
+$lblPreview.Text = "128x160 预览（${SCALE}x 放大）"
+$lblPreview.Location = New-Object System.Drawing.Point(14, 344)
+$lblPreview.Size = New-Object System.Drawing.Size(260, 20)
+$form.Controls.Add($lblPreview)
+
+$lblInfo = New-Object System.Windows.Forms.Label
+$lblInfo.Text = '未载入图片'
+$lblInfo.Location = New-Object System.Drawing.Point(14, 364)
+$lblInfo.Size = New-Object System.Drawing.Size(270, 34)
+$form.Controls.Add($lblInfo)
+
+$lblAnim = New-Object System.Windows.Forms.Label
+$lblAnim.Text = ''
+$lblAnim.Location = New-Object System.Drawing.Point(14, 400)
+$lblAnim.Size = New-Object System.Drawing.Size(260, 20)
+$form.Controls.Add($lblAnim)
+
+$lblTip = New-Object System.Windows.Forms.Label
+$lblTip.Text = "使用顺序：`r`n1) 选图/拖图  2) 选缩放  3) 板子进 func>display>`r`n4) 点发送或播放"
+$lblTip.Location = New-Object System.Drawing.Point(14, 428)
+$lblTip.Size = New-Object System.Drawing.Size(270, 90)
+$form.Controls.Add($lblTip)
+
+$chkTop = New-Object System.Windows.Forms.CheckBox
+$chkTop.Text = '窗口置顶'
+$chkTop.Location = New-Object System.Drawing.Point(14, 524)
+$chkTop.Size = New-Object System.Drawing.Size(120, 24)
+$chkTop.Checked = $true
+$chkTop.Add_CheckedChanged({ $form.TopMost = $chkTop.Checked })
+$form.Controls.Add($chkTop)
+$form.TopMost = $true
+
+$btnExit = New-Object System.Windows.Forms.Button
+$btnExit.Text = '退出'
+$btnExit.Location = New-Object System.Drawing.Point(14, 556)
+$btnExit.Size = New-Object System.Drawing.Size(120, 32)
+$btnExit.Add_Click({ $form.Close() })
+$form.Controls.Add($btnExit)
+
+# ---- 色彩补偿（面板偏冷时用；量化成 RGB332 之前对 R/B 做增益）----
+$grpColor = New-Object System.Windows.Forms.GroupBox
+$grpColor.Text = '色彩补偿（面板偏冷时）'
+$grpColor.Location = New-Object System.Drawing.Point(14, 592)
+$grpColor.Size = New-Object System.Drawing.Size(266, 40)
+$form.Controls.Add($grpColor)
+
+$chkColor = New-Object System.Windows.Forms.CheckBox
+$chkColor.Text = '启用'
+$chkColor.Location = New-Object System.Drawing.Point(6, 14)
+$chkColor.Size = New-Object System.Drawing.Size(56, 22)
+$chkColor.Checked = $true
+$grpColor.Controls.Add($chkColor)
+
+$lblGainR = New-Object System.Windows.Forms.Label
+$lblGainR.Text = 'R x'
+$lblGainR.Location = New-Object System.Drawing.Point(64, 17)
+$lblGainR.Size = New-Object System.Drawing.Size(24, 18)
+$grpColor.Controls.Add($lblGainR)
+
+$txtGainR = New-Object System.Windows.Forms.TextBox
+$txtGainR.Text = '1.08'
+$txtGainR.Location = New-Object System.Drawing.Point(88, 14)
+$txtGainR.Size = New-Object System.Drawing.Size(44, 22)
+$grpColor.Controls.Add($txtGainR)
+
+$lblGainB = New-Object System.Windows.Forms.Label
+$lblGainB.Text = 'B x'
+$lblGainB.Location = New-Object System.Drawing.Point(140, 17)
+$lblGainB.Size = New-Object System.Drawing.Size(24, 18)
+$grpColor.Controls.Add($lblGainB)
+
+$txtGainB = New-Object System.Windows.Forms.TextBox
+$txtGainB.Text = '0.92'
+$txtGainB.Location = New-Object System.Drawing.Point(164, 14)
+$txtGainB.Size = New-Object System.Drawing.Size(44, 22)
+$grpColor.Controls.Add($txtGainB)
+
+$btnGainReset = New-Object System.Windows.Forms.Button
+$btnGainReset.Text = '1.0'
+$btnGainReset.Location = New-Object System.Drawing.Point(214, 13)
+$btnGainReset.Size = New-Object System.Drawing.Size(44, 23)
+$grpColor.Controls.Add($btnGainReset)
+
+$chkColor.Add_CheckedChanged({ if (-not $script:playing -and $script:srcImg) { Show-FrameAt 0 } })
+$btnGainReset.Add_Click({
+    $txtGainR.Text = '1.00'
+    $txtGainB.Text = '1.00'
+    if (-not $script:playing -and $script:srcImg) { Show-FrameAt 0 }
+})
+$txtGainR.Add_Leave({ if (-not $script:playing -and $script:srcImg) { Show-FrameAt 0 } })
+$txtGainB.Add_Leave({ if (-not $script:playing -and $script:srcImg) { Show-FrameAt 0 } })
+
+$form.Add_FormClosing({
+    # 只发停止信号，绝不在这里 Close/Dispose 串口：
+    # 端口归发送/播放处理器的 finally 单独所有。以前这里 Dispose 了端口，
+    # 播放循环的 finally 再去碰 $sp.IsOpen 就会抛 ObjectDisposedException，
+    # 异常从 finally 逃出去弹出被置顶窗口盖住的模态框 -> 窗口再也关不掉。
+    $script:playing = $false
+    if ($script:sp -and $script:sp.IsOpen) {
+        Log '窗口关闭中: 正在停止播放并释放串口...'
+    }
+})
+
+$btnPick = New-Object System.Windows.Forms.Button
+$btnPick.Text = '选择图片...'
+$btnPick.Location = New-Object System.Drawing.Point(300, 14)
+$btnPick.Size = New-Object System.Drawing.Size(120, 30)
+$form.Controls.Add($btnPick)
+
+$lblPath = New-Object System.Windows.Forms.Label
+$lblPath.Text = '(也可以直接把图片拖进窗口)'
+$lblPath.Location = New-Object System.Drawing.Point(300, 50)
+$lblPath.Size = New-Object System.Drawing.Size(340, 34)
+$lblPath.AutoEllipsis = $true
+$form.Controls.Add($lblPath)
+
+$grpFit = New-Object System.Windows.Forms.GroupBox
+$grpFit.Text = '缩放方式'
+$grpFit.Location = New-Object System.Drawing.Point(300, 90)
+$grpFit.Size = New-Object System.Drawing.Size(340, 66)
+$form.Controls.Add($grpFit)
+
+$rbFit = New-Object System.Windows.Forms.RadioButton
+$rbFit.Text = '完整(fit)'
+$rbFit.Location = New-Object System.Drawing.Point(12, 26)
+$rbFit.Size = New-Object System.Drawing.Size(90, 24)
+$rbFit.Checked = $true
+$grpFit.Controls.Add($rbFit)
+
+$rbFill = New-Object System.Windows.Forms.RadioButton
+$rbFill.Text = '铺满(fill)'
+$rbFill.Location = New-Object System.Drawing.Point(110, 26)
+$rbFill.Size = New-Object System.Drawing.Size(90, 24)
+$grpFit.Controls.Add($rbFill)
+
+$rbStretch = New-Object System.Windows.Forms.RadioButton
+$rbStretch.Text = '拉伸'
+$rbStretch.Location = New-Object System.Drawing.Point(208, 26)
+$rbStretch.Size = New-Object System.Drawing.Size(90, 24)
+$grpFit.Controls.Add($rbStretch)
+
+$grpPort = New-Object System.Windows.Forms.GroupBox
+$grpPort.Text = '串口（展示模式固件默认 2000000）'
+$grpPort.Location = New-Object System.Drawing.Point(300, 162)
+$grpPort.Size = New-Object System.Drawing.Size(340, 66)
+$form.Controls.Add($grpPort)
+
+$cmbPort = New-Object System.Windows.Forms.ComboBox
+$cmbPort.DropDownStyle = 'DropDownList'
+$cmbPort.Location = New-Object System.Drawing.Point(12, 26)
+$cmbPort.Size = New-Object System.Drawing.Size(110, 24)
+$grpPort.Controls.Add($cmbPort)
+
+$btnRefresh = New-Object System.Windows.Forms.Button
+$btnRefresh.Text = '刷新'
+$btnRefresh.Location = New-Object System.Drawing.Point(130, 25)
+$btnRefresh.Size = New-Object System.Drawing.Size(60, 26)
+$grpPort.Controls.Add($btnRefresh)
+
+$lblBaud = New-Object System.Windows.Forms.Label
+$lblBaud.Text = '波特率'
+$lblBaud.Location = New-Object System.Drawing.Point(200, 30)
+$lblBaud.Size = New-Object System.Drawing.Size(50, 20)
+$grpPort.Controls.Add($lblBaud)
+
+# 波特率改成下拉档位（和固件的编译档位一一对应，避免手打错数字）
+# 档位表必须和固件 display_mode.c 里的 disp_baud_table[] 顺序一致：
+#   idx 0=921600  1=1152000  2=1500000  3=2000000
+$script:baudTable   = @(921600, 1152000, 1500000, 2000000)
+$script:boardBaudFile = Join-Path $PSScriptRoot 'board_baud.txt'
+$script:boardBaud   = 2000000      # 固件默认档；下面用文件记忆上次的值
+try {
+    if (Test-Path -LiteralPath $script:boardBaudFile) {
+        $v = (Get-Content -LiteralPath $script:boardBaudFile -Raw).Trim()
+        if ($script:baudTable -contains [int]$v) { $script:boardBaud = [int]$v }
+    }
+} catch { }
+$script:baudHold    = $true        # 构造期间别触发同步
+
+$cmbBaud = New-Object System.Windows.Forms.ComboBox
+$cmbBaud.DropDownStyle = 'DropDownList'
+$cmbBaud.Location = New-Object System.Drawing.Point(252, 27)
+$cmbBaud.Size = New-Object System.Drawing.Size(80, 24)
+foreach ($b in $script:baudTable) {
+    [void]$cmbBaud.Items.Add($b)
+}
+if ($cmbBaud.Items -contains $Baud) {
+    $cmbBaud.SelectedItem = $Baud
+} else {
+    $cmbBaud.SelectedItem = 2000000
+}
+$grpPort.Controls.Add($cmbBaud)
+
+$grpAnim = New-Object System.Windows.Forms.GroupBox
+$grpAnim.Text = '动图'
+$grpAnim.Location = New-Object System.Drawing.Point(300, 234)
+$grpAnim.Size = New-Object System.Drawing.Size(340, 78)
+$form.Controls.Add($grpAnim)
+
+$lblGap = New-Object System.Windows.Forms.Label
+$lblGap.Text = '帧间隔'
+$lblGap.Location = New-Object System.Drawing.Point(12, 24)
+$lblGap.Size = New-Object System.Drawing.Size(50, 20)
+$grpAnim.Controls.Add($lblGap)
+
+$txtGap = New-Object System.Windows.Forms.TextBox
+$txtGap.Text = '0'
+$txtGap.Location = New-Object System.Drawing.Point(64, 21)
+$txtGap.Size = New-Object System.Drawing.Size(50, 24)
+$grpAnim.Controls.Add($txtGap)
+
+$lblGapUnit = New-Object System.Windows.Forms.Label
+$lblGapUnit.Text = 'ms（0=尽量快）'
+$lblGapUnit.Location = New-Object System.Drawing.Point(118, 24)
+$lblGapUnit.Size = New-Object System.Drawing.Size(110, 20)
+$grpAnim.Controls.Add($lblGapUnit)
+
+$chkLoop = New-Object System.Windows.Forms.CheckBox
+$chkLoop.Text = '循环'
+$chkLoop.Location = New-Object System.Drawing.Point(236, 22)
+$chkLoop.Size = New-Object System.Drawing.Size(60, 24)
+$chkLoop.Checked = $true
+$grpAnim.Controls.Add($chkLoop)
+
+$btnPlay = New-Object System.Windows.Forms.Button
+$btnPlay.Text = '播放动图'
+$btnPlay.Location = New-Object System.Drawing.Point(12, 46)
+$btnPlay.Size = New-Object System.Drawing.Size(120, 26)
+$btnPlay.Enabled = $false
+$grpAnim.Controls.Add($btnPlay)
+
+$btnStop = New-Object System.Windows.Forms.Button
+$btnStop.Text = '停止'
+$btnStop.Location = New-Object System.Drawing.Point(142, 46)
+$btnStop.Size = New-Object System.Drawing.Size(80, 26)
+$btnStop.Enabled = $false
+$grpAnim.Controls.Add($btnStop)
+
+$chkCompress = New-Object System.Windows.Forms.CheckBox
+$chkCompress.Text = '压缩'
+$chkCompress.Location = New-Object System.Drawing.Point(240, 47)
+$chkCompress.Size = New-Object System.Drawing.Size(90, 24)
+$chkCompress.Checked = $true
+$grpAnim.Controls.Add($chkCompress)
+
+$btnSend = New-Object System.Windows.Forms.Button
+$btnSend.Text = '发送当前帧'
+$btnSend.Location = New-Object System.Drawing.Point(300, 322)
+$btnSend.Size = New-Object System.Drawing.Size(160, 36)
+$btnSend.Enabled = $false
+$form.Controls.Add($btnSend)
+
+$btnSave = New-Object System.Windows.Forms.Button
+$btnSave.Text = '保存当前帧...'
+$btnSave.Location = New-Object System.Drawing.Point(470, 322)
+$btnSave.Size = New-Object System.Drawing.Size(170, 36)
+$btnSave.Enabled = $false
+$form.Controls.Add($btnSave)
+
+$progress = New-Object System.Windows.Forms.ProgressBar
+$progress.Location = New-Object System.Drawing.Point(300, 366)
+$progress.Size = New-Object System.Drawing.Size(340, 18)
+$form.Controls.Add($progress)
+
+$log = New-Object System.Windows.Forms.TextBox
+$log.Location = New-Object System.Drawing.Point(300, 390)
+$log.Size = New-Object System.Drawing.Size(340, 236)
+$log.Multiline = $true
+$log.ReadOnly = $true
+$log.ScrollBars = 'Vertical'
+$log.BackColor = [System.Drawing.Color]::White
+$form.Controls.Add($log)
+
+function Log {
+    param([string]$msg)    $line = ("[{0}] {1}" -f (Get-Date -Format 'HH:mm:ss'), $msg)
+    # 同时写文件：窗口万一卡死，日志还在，能看出卡在哪一步
+    try { [System.IO.File]::AppendAllText($script:logFile, $line + "`r`n") } catch { }
+    # 窗口可能在播放中途被关掉，任何控件访问都必须先确认没 Dispose
+    if ($log.IsDisposed) { Write-Host $line; return }
+    $log.AppendText($line + "`r`n")
+}
+
+function Refresh-Ports {
+    $cmbPort.Items.Clear()
+    $ports = [System.IO.Ports.SerialPort]::GetPortNames() | Sort-Object
+    foreach ($p in $ports) { [void]$cmbPort.Items.Add($p) }
+    if ($Port -and ($ports -contains $Port)) {
+        $cmbPort.SelectedItem = $Port
+    } elseif ($cmbPort.Items.Count -gt 0) {
+        $cmbPort.SelectedIndex = 0
+    }
+}
+
+function Get-FitMode {
+    if ($rbFill.Checked)    { return 'fill' }
+    if ($rbStretch.Checked) { return 'stretch' }
+    return 'fit'
+}
+
+# 通知板子切换波特率：控制包 'L' 'F' 'B' idx 0x5A（和图像帧头不会混淆）
+# 板子收到后立刻改自己的 BRR；两边速率对不上时，按一下板子按键退出再进
+# display> 就回到固件默认档（2000000）。
+function Sync-BoardBaud {
+    param([switch]$Quiet, [switch]$Force)
+
+    $target = Get-BaudRate
+    if (-not $Force -and $target -eq $script:boardBaud) { return $true }
+    if ($script:playing) {
+        if (-not $Quiet) { Log '改波特率: 播放中不能切，先点停止' }
+        return $false
+    }
+    if (-not $cmbPort.SelectedItem) {
+        if (-not $Quiet) { Log '改波特率: 先选串口' }
+        return $false
+    }
+    $idx = [Array]::IndexOf($script:baudTable, $target)
+    if ($idx -lt 0) {
+        if (-not $Quiet) { Log ("改波特率: 不支持的档位 {0}" -f $target) }
+        return $false
+    }
+
+    $port = [string]$cmbPort.SelectedItem
+    $cmd = [byte[]]@(0x4C, 0x46, 0x42, [byte]$idx, 0x5A)
+
+    # 先按"板子当前速率"发；若和默认档不同，再按 2000000 发一遍。
+    # 这样板子被复位/重进展示模式（回到默认档）后也能对上，最多多发 5 个字节。
+    $tryList = @($script:boardBaud)
+    if ($script:boardBaud -ne 2000000) { $tryList += 2000000 }
+
+    foreach ($b in $tryList) {
+        $sp = $null
+        try {
+            $sp = New-Object System.IO.Ports.SerialPort($port, $b, [System.IO.Ports.Parity]::None, 8, [System.IO.Ports.StopBits]::One)
+            $sp.WriteTimeout = 1000
+            $sp.Open()
+            Start-Sleep -Milliseconds 60
+            $sp.Write($cmd, 0, $cmd.Length)
+            $sp.BaseStream.Flush()
+            Start-Sleep -Milliseconds 120
+        } catch {
+            if (-not $Quiet) { Log ("改波特率: 在 {0} 上发送失败: {1}" -f $b, $_.Exception.Message) }
+        } finally {
+            if ($sp) { try { if ($sp.IsOpen) { $sp.Close() }; $sp.Dispose() } catch { } }
+        }
+    }
+
+    $script:boardBaud = $target
+    try { [System.IO.File]::WriteAllText($script:boardBaudFile, "$target") } catch { }
+    Log ("板子波特率已切到 {0}（若随后画面不动，按一下板子按键退出再进 display> 复位）" -f $target)
+    return $true
+}
+
+# 面板偏冷时的色彩补偿系数（量化成 RGB332 之前对 R/B 做增益）
+function Get-ColorGain {    $rg = 1.0
+    $bg = 1.0
+    if (-not $chkColor.Checked) { return @(1.0, 1.0) }
+    [void][double]::TryParse($txtGainR.Text, [ref]$rg)
+    [void][double]::TryParse($txtGainB.Text, [ref]$bg)
+    if ($rg -le 0) { $rg = 1.0 }
+    if ($bg -le 0) { $bg = 1.0 }
+    return @($rg, $bg)
+}
+
+function Show-FrameAt {
+    param([int]$index)
+
+    if (-not $script:srcImg) { return }
+
+    if ($script:frameCount -gt 1 -and $script:gifDim) {
+        [void]$script:srcImg.SelectActiveFrame($script:gifDim, $index)
+    }
+
+    $fit = Get-FitMode
+
+    if ($script:pvBmp)   { $script:pvBmp.Dispose();   $script:pvBmp = $null }
+    if ($script:convBmp) { $script:convBmp.Dispose(); $script:convBmp = $null }
+    $pic.Image = $null
+
+    $script:convBmp = New-ConvertedBitmap -img $script:srcImg -fit $fit
+    $gains          = Get-ColorGain
+    $script:frame   = Get-FrameBytes -bmp $script:convBmp -compress $chkCompress.Checked `
+                                    -rGain $gains[0] -bGain $gains[1]
+    $script:pvBmp   = New-PreviewBitmap -bmp $script:convBmp -scale $SCALE
+    $pic.Image = $script:pvBmp
+
+    $lblInfo.Text = ("源 {0}x{1}   缩放 {2}`r`n帧 {3}/{4}   字节 {5}" -f `
+        $script:srcImg.Width, $script:srcImg.Height, $fit,
+        ($index + 1), $script:frameCount, $script:frame.Length)
+
+    if ($script:playing) {
+        $btnSend.Enabled = $false
+    } else {
+        $btnSend.Enabled = $true
+        $btnSave.Enabled = $true
+    }
+}
+
+function Get-Ffmpeg {
+    $c = Get-Command ffmpeg -ErrorAction SilentlyContinue
+    if ($c) { return $c.Source }
+    foreach ($p in @('D:\FormatFactory\ffmpeg.exe', 'C:\ffmpeg\bin\ffmpeg.exe', "$env:USERPROFILE\ffmpeg\bin\ffmpeg.exe")) {
+        if (Test-Path -LiteralPath $p) { return $p }
+    }
+    return ''
+}
+
+# 只读文件头判断真实格式和是否动图（GDI+ 不认的格式要靠它兜底）
+function Get-ImageInfo {
+    param([string]$path)
+
+    $res = @{ kind = 'other'; animated = $false; frames = 1 }
+
+    try {
+        $fs = [System.IO.File]::OpenRead($path)
+        try {
+            $len = [int][Math]::Min([int64]$fs.Length, 2MB)
+            $buf = New-Object byte[] $len
+            [void]$fs.Read($buf, 0, $len)
+        } finally { $fs.Close() }
+    } catch {
+        return $res
+    }
+
+    if ($len -ge 14 -and $buf[0] -eq 0x47 -and $buf[1] -eq 0x49 -and $buf[2] -eq 0x46) {
+        $res.kind = 'gif'
+        $packed = $buf[10]
+        $p = 13
+        if ($packed -band 0x80) {
+            $p += 3 * [int][Math]::Pow(2, ($packed -band 7) + 1)
+        }
+        $frames = 0
+        while ($p -lt $len) {
+            $b = $buf[$p]
+            if ($b -eq 0x3B) { break }
+            elseif ($b -eq 0x21) {
+                $p += 2
+                while ($p -lt $len -and $buf[$p] -ne 0) { $p += 1 + $buf[$p] }
+                $p += 1
+            }
+            elseif ($b -eq 0x2C) {
+                $frames++
+                if ($p + 9 -ge $len) { break }
+                $ip = $buf[$p + 9]
+                $p += 10
+                if ($ip -band 0x80) { $p += 3 * [int][Math]::Pow(2, ($ip -band 7) + 1) }
+                $p += 1
+                while ($p -lt $len -and $buf[$p] -ne 0) { $p += 1 + $buf[$p] }
+                $p += 1
+            } else { break }
+        }
+        $res.frames = [Math]::Max(1, $frames)
+        $res.animated = ($frames -gt 1)
+    }
+    elseif ($len -ge 8 -and $buf[0] -eq 0x89 -and $buf[1] -eq 0x50 -and $buf[2] -eq 0x4E -and $buf[3] -eq 0x47) {
+        $res.kind = 'png'
+        for ($i = 8; $i -lt $len - 4; $i++) {
+            if ($buf[$i] -eq 0x49 -and $buf[$i+1] -eq 0x44 -and $buf[$i+2] -eq 0x41 -and $buf[$i+3] -eq 0x54) { break }  # IDAT 前
+            if ($buf[$i] -eq 0x61 -and $buf[$i+1] -eq 0x63 -and $buf[$i+2] -eq 0x54 -and $buf[$i+3] -eq 0x4C) {
+                $res.animated = $true
+                break
+            }
+        }
+    }
+    elseif ($len -ge 16 -and $buf[0] -eq 0x52 -and $buf[1] -eq 0x49 -and $buf[2] -eq 0x46 -and $buf[3] -eq 0x46 -and
+            $buf[8] -eq 0x57 -and $buf[9] -eq 0x45 -and $buf[10] -eq 0x42 -and $buf[11] -eq 0x50) {
+        $res.kind = 'webp'
+        $scan = [Math]::Min($len, 1024)
+        for ($i = 12; $i -lt $scan - 4; $i++) {
+            if ($buf[$i] -eq 0x41 -and $buf[$i+1] -eq 0x4E -and $buf[$i+2] -eq 0x49 -and $buf[$i+3] -eq 0x4D) {
+                $res.animated = $true
+                break
+            }
+        }
+    }
+    return $res
+}
+
+function Convert-ToGif {
+    param([string]$src, [string]$dst, [string]$kind = 'image', [int]$fps = 2)
+
+    $ff = Get-Ffmpeg
+    if (-not $ff) { return $false }
+
+    if (Test-Path -LiteralPath $dst) { Remove-Item -LiteralPath $dst -Force -ErrorAction SilentlyContinue }
+
+    if ($kind -eq 'video') {
+        # 视频：截前 15 秒、按 fps 抽帧、缩放到 128x160 居中补黑边、去音轨
+        $vf = "fps=$fps,scale=128:160:force_original_aspect_ratio=decrease,pad=128:160:(ow-iw)/2:(oh-ih)/2:color=black"
+        $ffArgs = @('-y', '-loglevel', 'error', '-t', '15', '-i', $src, '-an', '-vf', $vf, '-loop', '0', $dst)
+    } else {
+        $ffArgs = @('-y', '-loglevel', 'error', '-i', $src, '-loop', '0', $dst)
+    }
+
+    $proc = Start-Process -FilePath $ff -ArgumentList $ffArgs -PassThru -WindowStyle Hidden
+    while (-not $proc.HasExited) {
+        Start-Sleep -Milliseconds 50
+        [System.Windows.Forms.Application]::DoEvents()
+    }
+    return ($proc.ExitCode -eq 0 -and (Test-Path -LiteralPath $dst))
+}
+
+function Load-ImageFile {
+    param([string]$path)
+
+    $info = Get-ImageInfo $path
+    Log ("格式: {0}, 动图: {1}, 检测帧数: {2}" -f $info.kind, $info.animated, $info.frames)
+
+    $img = $null
+    try {
+        $img = [System.Drawing.Image]::FromFile($path)
+    } catch {
+        $img = $null
+    }
+
+    # GDI+ 打不开（例如 WebP），或者明明是多帧却只解出 1 帧：用 ffmpeg 转成 GIF 再加载
+    $needFallback = $false
+    if (-not $img) {
+        $needFallback = $info.animated -or ($info.kind -eq 'webp')
+    } else {
+        try {
+            if ($img.FrameDimensionsList.Count -gt 0) {
+                $dim = New-Object System.Drawing.Imaging.FrameDimension($img.FrameDimensionsList[0])
+                if ($info.animated -and $img.GetFrameCount($dim) -le 1) { $needFallback = $true }
+            }
+        } catch { }
+    }
+
+    if ($needFallback) {
+        $tmp = Join-Path $env:TEMP 'img2lcd_anim.gif'
+        if ($img) { $img.Dispose(); $img = $null }
+        if (Convert-ToGif $path $tmp) {
+            Log ("已用 ffmpeg 转成 GIF: {0}" -f $tmp)
+            try { $img = [System.Drawing.Image]::FromFile($tmp) } catch { $img = $null }
+        } else {
+            Log ("这是 {0} 动图，系统绘图库不支持，也没找到可用的 ffmpeg；请另存为 GIF 再试。" -f $info.kind)
+            return
+        }
+    }
+
+    if (-not $img) {
+        Log ("打不开这个文件（格式不支持或已损坏）")
+        return
+    }
+
+    if ($script:srcImg) { $script:srcImg.Dispose() }
+    $script:srcImg = $img
+    $script:gifDim = $null
+    $script:frameCount = 1
+    $script:frameDelays = @()
+
+    try {
+        if ($img.FrameDimensionsList.Count -gt 0) {
+            $script:gifDim = New-Object System.Drawing.Imaging.FrameDimension($img.FrameDimensionsList[0])
+            $script:frameCount = $img.GetFrameCount($script:gifDim)
+        }
+    } catch {
+        $script:frameCount = 1
+    }
+
+    if ($script:frameCount -gt 1) {
+        $delays = New-Object 'System.Collections.Generic.List[int]'
+        try {
+            $prop = $img.GetPropertyItem(0x5100)
+            for ($i = 0; $i -lt $script:frameCount; $i++) {
+                $v = [BitConverter]::ToInt32($prop.Value, $i * 4)
+                if ($v -le 0) { $v = 10 }
+                [void]$delays.Add($v * 10)
+            }
+        } catch {
+            for ($i = 0; $i -lt $script:frameCount; $i++) { [void]$delays.Add(100) }
+        }
+        $script:frameDelays = $delays.ToArray()
+        $lblAnim.Text = "动图：{0} 帧" -f $script:frameCount
+    } else {
+        $script:frameDelays = @(0)
+        $lblAnim.Text = '静态图'
+    }
+
+    $lblPath.Text = $path
+    Show-FrameAt 0
+    $btnPlay.Enabled = $true
+    Log ("载入: {0} ({1}x{2}, {3} 帧)" -f (Split-Path $path -Leaf), $img.Width, $img.Height, $script:frameCount)
+}
+
+function Get-BaudRate {
+    # 下拉档位：取当前选中的那一项，没选就用默认 2000000
+    if ($cmbBaud.SelectedItem) {
+        return [int]$cmbBaud.SelectedItem
+    }
+    return 2000000
+}
+
+function Open-Port {
+    param([string]$portName, [int]$baudRate)
+
+    $sp = New-Object System.IO.Ports.SerialPort($portName, $baudRate, [System.IO.Ports.Parity]::None, 8, [System.IO.Ports.StopBits]::One)
+    # 单次 Write 会阻塞 UI 线程；256B 一块在 921600 下只要 ~3ms，
+    # 所以 1s 足够宽松，又能保证驱动真卡住时窗口最多僵 1s 就抛错收尾。
+    $sp.WriteTimeout = 1000
+    $sp.Open()
+    Start-Sleep -Milliseconds 100
+    return $sp
+}
+
+function Send-Bytes {
+    param($sp, [byte[]]$bytes, [int]$baudRate, [switch]$NoDrain, [switch]$Cancellable)
+
+    # 块大小 4096B：整帧只要 3 次 Write。Write 会阻塞到驱动缓冲腾出空间，
+    # 而驱动之后的排空是硬件在跑 —— 这样 UI 开销可以和线路时间重叠。
+    # （1024B 一块时，每块之间的 UI 工作会把线路时间挤在中间，白多出 ~20ms/帧。）
+    $chunk = 4096
+    $sw = [System.Diagnostics.Stopwatch]::StartNew()
+    $swPump = [System.Diagnostics.Stopwatch]::StartNew()
+    for ($off = 0; $off -lt $bytes.Length; $off += $chunk) {
+        if ($Cancellable -and -not $script:playing) { return }
+        $n = [Math]::Min($chunk, $bytes.Length - $off)
+        $sw.Restart()
+        $sp.Write($bytes, $off, $n)
+        $sw.Stop()
+        # 一块正常只要几 ms；超过 60ms 说明驱动/USB 卡了，记下来
+        if ($sw.ElapsedMilliseconds -ge 60) {
+            Log ("slow write: {0} ms for {1} B at offset {2} (frame {3} B)" -f `
+                $sw.ElapsedMilliseconds, $n, $off, $bytes.Length)
+        }
+        if (-not $form.IsDisposed) {
+            $progress.Value = [int](100 * ($off + $n) / $bytes.Length)
+        }
+        if ($swPump.ElapsedMilliseconds -ge 20) {
+            [System.Windows.Forms.Application]::DoEvents()
+            $swPump.Restart()
+        }
+    }
+    # 播放路径(-NoDrain)不要每帧 Flush()：
+    # SerialPort.BaseStream.Flush() 会等发送缓冲清空，等于把整整一帧的线路时间
+    # 再串行等一遍 -> 每帧变成"线路时间 + 其它开销"，两者无法重叠。
+    # 日志实测 1.5M 一帧 78.7ms（线路只需 60.6ms），差的 18ms 就是这个。
+    if (-not $NoDrain) {
+        $sp.BaseStream.Flush()
+    }
+    if ($Cancellable -and -not $script:playing) { return }
+
+    if (-not $NoDrain) {
+        $tmp = $bytes.Length * 10.0 * 1000 / $baudRate
+        $waitMs = [int]$tmp + 900
+        $t0 = Get-Date
+        while (((Get-Date) - $t0).TotalMilliseconds -lt $waitMs) {
+            Start-Sleep -Milliseconds 50
+            [System.Windows.Forms.Application]::DoEvents()
+        }
+        if (-not $form.IsDisposed) { $progress.Value = 100 }
+    }
+}
+function Set-Busy {
+    param([bool]$busy)
+
+    if ($form.IsDisposed) { return }
+    $btnPick.Enabled = -not $busy
+    # 播放用的是开播前的预编码缓存，播到一半改补偿系数不会生效，索性禁掉
+    $grpColor.Enabled = -not $busy
+    if ($busy) {
+        $btnSend.Enabled = $false
+        $btnSave.Enabled = $false
+    } else {
+        $btnSend.Enabled = ($null -ne $script:frame)
+        $btnSave.Enabled = ($null -ne $script:frame)
+    }
+}
+
+# ---------------- 事件 ----------------
+
+$btnPick.Add_Click({
+    $dlg = New-Object System.Windows.Forms.OpenFileDialog
+    $dlg.Filter = '图片/动图|*.png;*.jpg;*.jpeg;*.bmp;*.gif|所有文件|*.*'
+    $wasTop = $form.TopMost
+    $form.TopMost = $false
+    try { $r = $dlg.ShowDialog($form) } finally { $form.TopMost = $wasTop }
+    if ($r -eq 'OK') { Load-ImageFile $dlg.FileName }
+})
+
+$btnRefresh.Add_Click({
+    Refresh-Ports
+    Log ('串口: ' + (([System.IO.Ports.SerialPort]::GetPortNames() | Sort-Object) -join ', '))
+})
+
+$rbFit.Add_CheckedChanged({ if (-not $script:playing) { Show-FrameAt 0 } })
+$rbFill.Add_CheckedChanged({ if (-not $script:playing) { Show-FrameAt 0 } })
+$rbStretch.Add_CheckedChanged({ if (-not $script:playing) { Show-FrameAt 0 } })
+
+$btnSend.Add_Click({
+    if (-not $script:frame) { return }
+    if (-not $cmbPort.SelectedItem) {
+        Log '提示: 请选择串口'; return
+    }
+
+    $portName = [string]$cmbPort.SelectedItem
+    $baudRate = Get-BaudRate
+    # 兜底：下拉框改档时已经发过命令，这里防止中途失同步（板子被复位等）
+    [void](Sync-BoardBaud -Quiet)
+    Set-Busy $true
+    $sp = $null
+    try {
+        $sp = Open-Port $portName $baudRate
+        $script:sp = $sp
+        Log ("发送 {0} 字节 -> {1} @ {2}" -f $script:frame.Length, $portName, $baudRate)
+        Send-Bytes -sp $sp -bytes $script:frame -baudRate $baudRate
+        Log '发送完成'
+    } catch {
+        Log ("发送失败: {0}" -f $_.Exception.Message)
+    } finally {
+        try {
+            if ($sp) {
+                if ($sp.IsOpen) { $sp.Close() }
+                $sp.Dispose()
+            }
+        } catch {
+            Write-Host ("[close port] " + $_.Exception.Message)
+        }
+        $script:sp = $null
+        Set-Busy $false
+    }
+})
+
+$btnPlay.Add_Click({
+    if (-not $script:srcImg) { return }
+    if (-not $cmbPort.SelectedItem) {
+        Log '提示: 请选择串口'; return
+    }
+
+    $portName = [string]$cmbPort.SelectedItem
+    $baudRate = Get-BaudRate
+    $gap = 0
+    [void][int]::TryParse($txtGap.Text, [ref]$gap)
+
+    # 兜底：下拉框改档时已经发过命令，这里防止中途失同步（板子被复位等）
+    [void](Sync-BoardBaud -Quiet)
+
+    $script:playing = $true
+    Set-Busy $true
+    $btnPlay.Enabled = $false
+    $btnStop.Enabled = $true
+
+    $sp = $null
+    try {
+        $sp = Open-Port $portName $baudRate
+        $script:sp = $sp
+        Log ("播放开始: {0} 帧, 间隔 {1} ms, {2} @ {3}" -f `
+            $script:frameCount, $gap, $portName, $baudRate)
+
+        $i = 0
+        $sent = 0
+        $tStart = Get-Date
+        $tLog = Get-Date
+
+        # 播放前把整段序列编码一次并缓存：GDI+ 渲染 + RGB332/RLE 编码是每帧最贵的一步
+        # （约 30ms），以前每帧都重做 -> 1.5M/2M 下工具自己成了瓶颈：
+        # 日志实测 1.5M 只有 11.4fps（链路能供 17fps）、2M 只有 13.4fps（能供 22fps）。
+        if ($script:frameCount -gt 1) {
+            Log ("pre-encoding {0} frames ..." -f $script:frameCount)
+            $playBytes = New-Object 'object[]' $script:frameCount
+            for ($k = 0; $k -lt $script:frameCount; $k++) {
+                if ($form.IsDisposed) { break }
+                Show-FrameAt $k
+                $playBytes[$k] = $script:frame
+            }
+            $tot = 0
+            foreach ($b in $playBytes) { if ($b) { $tot += $b.Length } }
+            Log ("pre-encode done: {0} frames, {1} bytes" -f $script:frameCount, $tot)
+        } else {
+            $playBytes = @($script:frame)
+        }
+
+        while ($script:playing) {
+            # 窗口在播放中被关掉后不要再碰任何控件
+            if ($form.IsDisposed) { break }
+
+            # 预览每 8 帧重画一次就够（每帧 GDI+ 渲染 ~5ms，播放时没必要）；
+            # 发送一律用预编码缓存
+            if ($playBytes[$i]) {
+                if (($sent % 8) -eq 0) { Show-FrameAt $i }
+                $script:frame = $playBytes[$i]
+            } else {
+                Show-FrameAt $i
+            }
+            Send-Bytes -sp $sp -bytes $script:frame -baudRate $baudRate -NoDrain -Cancellable
+            if (-not $script:playing) { break }
+
+            # 默认按链路最高速度播放（GIF 自带延时通常比串口慢，忽略它；要限速用“帧间隔”）
+            $waitMs = $gap
+
+            $t0 = Get-Date
+            while ($script:playing -and ((Get-Date) - $t0).TotalMilliseconds -lt $waitMs) {
+                Start-Sleep -Milliseconds 20
+                [System.Windows.Forms.Application]::DoEvents()
+            }
+
+            $sent++
+            # 每 2 秒一行心跳：随时能看出工具还活着、发了多少帧、实际多少 fps
+            if (((Get-Date) - $tLog).TotalSeconds -ge 2) {
+                $secs = ((Get-Date) - $tStart).TotalSeconds
+                Log ("playing: {0} frames, {1:F1}s, {2:F1} fps (stop / close window to break)" -f `
+                    $sent, $secs, ($sent / [Math]::Max(0.001, $secs)))
+                $tLog = Get-Date
+            }
+
+            $i++
+            if ($i -ge $script:frameCount) {
+                if ($chkLoop.Checked) {
+                    $i = 0
+                } else {
+                    break
+                }
+            }
+        }
+        Log ("播放结束: 共 {0} 帧, {1:F1}s" -f $sent, ((Get-Date) - $tStart).TotalSeconds)
+        try { $sp.BaseStream.Flush() } catch { }   # 最后一帧送完再走
+    } catch {
+        # 不要用 MessageBox：主窗口置顶，模态框会被盖住 -> 窗口关不掉
+        Log ("播放中断: {0}" -f $_.Exception.Message)
+        if ($_.Exception -is [System.TimeoutException]) {
+            Log '提示: 串口写入超时(驱动/线缆卡住)。可重新插拔 USB 或降低波特率后重试'
+        }
+    } finally {
+        # finally 里绝不能再抛异常，否则会变成 WinForms 未处理异常弹模态框
+        try {
+            if ($sp) {
+                if ($sp.IsOpen) { $sp.Close() }
+                $sp.Dispose()
+            }
+        } catch {
+            Write-Host ("[close port] " + $_.Exception.Message)
+        }
+        $script:sp = $null
+        $script:playing = $false
+        try {
+            if (-not $form.IsDisposed) {
+                $btnStop.Enabled = $false
+                $btnPlay.Enabled = $true
+            }
+            Set-Busy $false
+        } catch { }
+    }
+})
+
+$btnStop.Add_Click({
+    $script:playing = $false
+    Log '停止请求...'
+})
+
+$btnSave.Add_Click({
+    if (-not $script:frame) { return }
+    $dlg = New-Object System.Windows.Forms.SaveFileDialog
+    $dlg.Filter = '帧文件|*.bin|所有文件|*.*'
+    $dlg.FileName = 'frame.bin'
+    $wasTop = $form.TopMost
+    $form.TopMost = $false
+    try { $r = $dlg.ShowDialog($form) } finally { $form.TopMost = $wasTop }
+    if ($r -eq 'OK') {
+        [System.IO.File]::WriteAllBytes($dlg.FileName, $script:frame)
+        Log ("已保存: {0}" -f $dlg.FileName)
+    }
+})
+
+$form.Add_DragEnter({
+    if ($_.Data.GetDataPresent([System.Windows.Forms.DataFormats]::FileDrop)) {
+        $_.Effect = [System.Windows.Forms.DragDropEffects]::Copy
+    }
+})
+$pic.Add_DragEnter({
+    if ($_.Data.GetDataPresent([System.Windows.Forms.DataFormats]::FileDrop)) {
+        $_.Effect = [System.Windows.Forms.DragDropEffects]::Copy
+    }
+})
+$form.Add_DragDrop({
+    $files = $_.Data.GetData([System.Windows.Forms.DataFormats]::FileDrop)
+    if ($files -and $files.Count -gt 0) { Load-ImageFile $files[0] }
+})
+$pic.Add_DragDrop({
+    $files = $_.Data.GetData([System.Windows.Forms.DataFormats]::FileDrop)
+    if ($files -and $files.Count -gt 0) { Load-ImageFile $files[0] }
+})
+
+# ---------------- 启动 ----------------
+
+# 用户手动改波特率下拉框 -> 通过串口通知板子切换
+$cmbBaud.Add_SelectedIndexChanged({
+    if ($script:baudHold) { return }
+    Sync-BoardBaud
+})
+
+Refresh-Ports
+$script:baudHold = $false        # 之后的改动才真的发命令
+$log.Text = "LCD 图片/动图工具`r`n1) 选图或拖图  2) 选缩放  3) 进 func>display> 后发送/播放`r`n"
+Log ("gui build {0}  ps {1}  {2}bit  log: {3}" -f $script:guiBuild,
+    $PSVersionTable.PSVersion.ToString(),
+    $(if ([Environment]::Is64BitProcess) { 64 } else { 32 }),
+    $script:logFile)
+Log ("串口波特率档位: 当前板子 = {0}，工具选择 = {1}" -f $script:boardBaud, (Get-BaudRate))
+
+if ($Image -and (Test-Path -LiteralPath $Image)) {
+    Load-ImageFile ((Resolve-Path -LiteralPath $Image).Path)
+}
+
+if ($SelfTest) {
+    if ($script:frame) {
+        Write-Output ("selftest: frames={0} bytes={1} preview={2}x{3}" -f $script:frameCount, $script:frame.Length, $script:pvBmp.Width, $script:pvBmp.Height)
+        for ($k = 0; $k -lt [Math]::Min(3, $script:frameCount); $k++) {
+            Show-FrameAt $k
+            Write-Output ("  frame {0}: {1} bytes" -f $k, $script:frame.Length)
+        }
+    } else {
+        Write-Output 'selftest: no image loaded'
+    }
+    if ($script:pvBmp)   { $script:pvBmp.Dispose() }
+    if ($script:convBmp) { $script:convBmp.Dispose() }
+    if ($script:srcImg)  { $script:srcImg.Dispose() }
+    $form.Dispose()
+    return
+}
+
+[void]$form.ShowDialog()
+
+$script:playing = $false
+if ($script:pvBmp)   { $script:pvBmp.Dispose() }
+if ($script:convBmp) { $script:convBmp.Dispose() }
+if ($script:srcImg)  { $script:srcImg.Dispose() }

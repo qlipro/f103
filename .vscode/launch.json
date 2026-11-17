@@ -1,0 +1,22 @@
+{
+    // 使用 IntelliSense 了解相关属性。 
+    // 悬停以查看现有属性的描述。
+    // 欲了解更多信息，请访问: https://go.microsoft.com/fwlink/?linkid=830387
+    "version": "0.2.0",
+    "configurations": [
+        {
+            "name": "STM32F103 SWD",
+            "type": "cortex-debug",
+            "request": "launch",
+            "servertype": "stlink",
+            "device": "STM32F103C8Tx",
+            "interface": "swd",
+            "executable": "${workspaceFolder}/Debug/f103.elf",
+            "runToMain": true,
+            "cwd": "${workspaceFolder}"
+            
+            
+        }
+
+    ]
+}

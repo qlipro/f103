@@ -1,0 +1,48 @@
+# ---- 编辑器缓存（VS Code 的 C++ browse 数据库，动辄 8MB+）----
+.vscode/BROWSE.VC.DB*
+.vscode/ipch/
+*.VC.db
+
+# ---- 构建产物（可重新生成）----
+Debug/*.o
+Debug/*.d
+Debug/*.elf
+Debug/*.map
+Debug/*.list
+Debug/*.su
+Debug/*.cyclo
+Debug/*.stdout
+Debug/**/*.o
+Debug/**/*.d
+Debug/**/*.su
+Debug/**/*.cyclo
+
+# 固件二进制：只跟踪真正要烧的 f103.bin（其它变体可重编）
+Debug/*.bin
+!Debug/f103.bin
+
+# ---- 诊断产物（体积大、随时可重跑脚本生成）----
+tools/diag/**/*.raw
+tools/diag/**/*.bmp
+tools/diag/**/*.pgm
+tools/diag/**/*.txt
+tools/diag/**/*.png
+tools/diag/lcd/
+tools/diag/lcd_near/
+tools/diag/lcd_test/
+tools/diag/gdi/
+tools/diag/ff/
+tools/diag/ffres/
+tools/diag/video/*.rgb
+tools/diag/video/*.pgm
+tools/frames565.raw
+tools/anim_sheet.png
+tools/mp4b_*.png
+tools/img2lcd_preview.png
+
+# ---- 运行期文件 ----
+tools/img2lcd_gui.log
+tools/img2lcd_gui.log.old
+tools/board_baud.txt
+*.bak
+*.old
