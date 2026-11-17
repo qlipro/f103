@@ -1025,7 +1025,8 @@ function Grab-RegionAndSend {
     # 保证速率不会顶到链路极限（8KB x 13fps 约 104 KB/s，远低于 150 KB/s 上限）。
     # 上限放宽到 20KB：RGB332 一帧最大就是 128*160=20480 B，所以 20KB 等于"不降质"。
     # 依据：动图实测 16036 B/帧 在 2M 下正常播放，之前的 14KB 定得保守。
-    $maxBytes = if ($MaxBytes -gt 0) { $MaxBytes } else { [int](20000 * $baudNow / 2000000) }
+    # 调用方没给预算就不限制（真彩色 / 不勾"限制帧大小" 都是这种情况）
+    $maxBytes = if ($MaxBytes -gt 0) { $MaxBytes } else { [int]::MaxValue }
     # 真彩色(RGB565)一帧固定约 40KB，且降质/降分辨率对它无效：直接放开上限
     if ('LcdFrameEncoder' -as [type]) { if ([LcdFrameEncoder]::V1) { $maxBytes = 0x7FFFFFFF } }
 
@@ -1071,6 +1072,7 @@ function Grab-RegionAndSend {
         if (-not $NoLog) { Log ("抓屏统计: 平均亮度 {0:N0}/255, 近黑像素 {1:N0}%" -f $avgL, (100.0 * $nBlack / [Math]::Max(1, $nL))) }
     }
     $script:shotLevels = $usedLevels   # 记住，下次从同一级别开始
+    $limitNote = if ($maxBytes -ge 2000000000) { '不限' } else { ('上限约 {0} B' -f $maxBytes) }
     $resNote = if ($usedRes -lt 128) { ('{0} 宽+放大' -f $usedRes) } else { '原分辨率' }
     if (-not $NoLog) { Log ("抓屏完成: 编码后 {0} 字节（{1}，量化 {2} 级，上限约 {3} B）" -f $script:frame.Length, $resNote, $usedLevels, $maxBytes) }
 
@@ -1125,7 +1127,8 @@ function Start-ContinuousCapture {
             $tFrame = Get-Date
             # 不再限制连续抓屏的帧大小：限制会触发质量阶梯降质，表现为"连续发送时颜色被压平、
             # 整体偏蓝"。改为帧大小自由增长，用下面的 130 KB/s 限速控制节奏（代价是帧率自动下降）。
-            $mb = if ($chkHalfRes.Checked) { [int](10000 * $baudRate / 2000000) } else { [int](20000 * $baudRate / 2000000) }
+            # 不勾 = 完全不限制（帧多大都直接发，绝不降质）；勾上 = 10KB 预算，超了自动降质
+            $mb = if ($chkHalfRes.Checked) { [int](10000 * $baudRate / 2000000) } else { [int]::MaxValue }
             Grab-RegionAndSend -rx $rx -ry $ry -rw $rw -rh $rh -Quiet -AllowDuringPlay -NoLog -MaxBytes $mb
             # 只抓+编码
             if (-not $script:frame) { break }
