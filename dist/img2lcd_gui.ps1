@@ -22,7 +22,7 @@ $script:lowResW = 0
 
 # ---- 会话日志（文件 + 界面）----
 # 卡死时窗口可能不响应，但文件里的最后几行能告诉我们卡在哪一步
-$script:guiBuild = '2026-11-18z'
+$script:guiBuild = '2026-11-18z1'
 # 工具自身所在目录：直接用 powershell -File 跑时有 $PSScriptRoot；
 # 被打包程序托管运行（PowerShell SDK runspace）时 $PSScriptRoot 可能为空，退回当前目录。
 $script:toolDir = if ($PSScriptRoot) { $PSScriptRoot } else { (Get-Location).Path }
@@ -332,7 +332,7 @@ function New-PreviewBitmap {
 
 $form = New-Object System.Windows.Forms.Form
 $form.Text = 'LCD 图片/动图转换发送  (128x160 RGB565)'
-$form.ClientSize = New-Object System.Drawing.Size(660, 778)
+$form.ClientSize = New-Object System.Drawing.Size(660, 754)
 # 布局按 96 DPI 设计；进程是 DPI 感知的，必须让 WinForms 按比例缩放整个布局，
 # 否则在 125% 屏幕上控件按原始像素渲染 -> 文字塞不下（"启用"被截成"后"）。
 
@@ -495,7 +495,7 @@ $txtBright.Add_Leave({ if (-not $script:playing -and $script:srcImg) { Show-Fram
 $grpShot = New-Object System.Windows.Forms.GroupBox
 $grpShot.Text = '屏幕抓取'
 $grpShot.Location = New-Object System.Drawing.Point(14, 634)
-$grpShot.Size = New-Object System.Drawing.Size(266, 136)
+$grpShot.Size = New-Object System.Drawing.Size(266, 112)
 $form.Controls.Add($grpShot)
 
 $lblRegion = New-Object System.Windows.Forms.Label
@@ -546,26 +546,6 @@ $chkHideMe.Size = New-Object System.Drawing.Size(254, 18)
 $chkHideMe.Checked = $true
 $grpShot.Controls.Add($chkHideMe)
 
-# 跟随某个窗口：用 PrintWindow 抓它的内容，跟是否被遮挡无关
-$btnPickWin = New-Object System.Windows.Forms.Button
-$btnPickWin.Text = '选窗口…'
-$btnPickWin.Location = New-Object System.Drawing.Point(6, 112)
-$btnPickWin.Size = New-Object System.Drawing.Size(80, 22)
-$grpShot.Controls.Add($btnPickWin)
-
-$chkFollow = New-Object System.Windows.Forms.CheckBox
-$chkFollow.Text = '跟随该窗口(可被遮挡)'
-$chkFollow.Location = New-Object System.Drawing.Point(92, 114)
-$chkFollow.Size = New-Object System.Drawing.Size(168, 18)
-$grpShot.Controls.Add($chkFollow)
-
-# 勾上"跟随"但还没选窗口时，直接弹出选择框（避免勾了却没生效）
-$chkFollow.Add_CheckedChanged({
-    if ($chkFollow.Checked -and -not ($script:followHwnd -gt 0)) { Select-TargetWindow }
-})
-
-$script:followHwnd = 0
-$script:followTitle = '' 
 $chkLegacy.Add_CheckedChanged({
     $script:useLegacySend = [bool]$chkLegacy.Checked
     Log ("发送方式: " + $(if ($script:useLegacySend) { '旧（UI 线程分块）' } else { 'C# 后台线程' }))
@@ -579,7 +559,6 @@ $btnPickRect.Add_Click({
     Grab-RegionAndSend -rx $r.X -ry $r.Y -rw $r.Width -rh $r.Height
 })
 
-$btnPickWin.Add_Click({ Select-TargetWindow })
 
 $form.Add_FormClosing({
     # 只发停止信号，绝不在这里 Close/Dispose 串口：
@@ -899,68 +878,25 @@ function Grab-RegionAndSend {
     $hctx = if ('F103Dpi' -as [type]) { [F103Dpi]::PushAware() } else { [IntPtr]::Zero }
     try {
         $sb = if ('F103Dpi' -as [type]) { New-Object System.Drawing.Rectangle(0, 0, [F103Dpi]::ScreenW, [F103Dpi]::ScreenH) } else { [System.Windows.Forms.Screen]::PrimaryScreen.Bounds }
-
-        # 方案2：把目标窗口临时置顶 -> 按它的矩形抓屏 -> 恢复原层级
-        # （PrintWindow 在本机全黑，这是可靠替代；代价是抓的瞬间目标窗口会闪到最上层）
-        $followBmp = $null
-        if ($chkFollow.Checked -and -not ($script:followHwnd -gt 0)) {
-            Log '跟随已勾选但还没有选窗口：请点"选窗口…"'
-        }
-        if ($chkFollow.Checked -and $script:followHwnd -gt 0 -and -not ('WinCap' -as [type])) {
-            Log '跟随需要打包版（WinCap 不可用），已改抓屏幕区域'
-        }
-        if ($chkFollow.Checked -and $script:followHwnd -gt 0 -and ('WinCap' -as [type])) {
-            $wr = [WinCap]::GetWindowRectArray($script:followHwnd)
-            if ($wr -and $wr[2] -gt 8 -and $wr[3] -gt 8) {
-                $wasTop = [WinCap]::IsTopMost($script:followHwnd)
-                # 工具自己是置顶窗口（"窗口置顶"默认勾选），目标窗口压不过它 -> 先临时取消自身置顶
-                $selfWasTop = $form.TopMost
-                if ($selfWasTop) { $form.TopMost = $false }
-                $brought = [WinCap]::BringToFront($script:followHwnd)
-                Start-Sleep -Milliseconds 260
-                [System.Windows.Forms.Application]::DoEvents()
-                try {
-                    $followBmp = New-Object System.Drawing.Bitmap($wr[2], $wr[3], [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
-                    $gf = [System.Drawing.Graphics]::FromImage($followBmp)
-                    $gf.CopyFromScreen($wr[0], $wr[1], 0, 0, (New-Object System.Drawing.Size($wr[2], $wr[3])))
-                    $gf.Dispose()
-                } finally {
-                    [WinCap]::RestoreZOrder($script:followHwnd, $wasTop)
-                }
-                if ($selfWasTop) { $form.TopMost = $true }
-                if (-not $NoLog) {
-                    $fg = [WinCap]::ForegroundHandle()
-                    Log ('跟随窗口(置顶抓屏): {0} {1}x{2} SetWindowPos={3} 已到前台={4}' -f `
-                        $script:followTitle, $wr[2], $wr[3], $brought, ($fg -eq $script:followHwnd))
-                }
-            } else {
-                Log '跟随窗口: 窗口矩形无效，改抓屏幕区域'
-            }
-        }
-        if (-not $followBmp) {
-            if ($rw -le 0 -or $rh -le 0) { Log '抓屏: 区域无效'; return }
-            if ($rx -lt 0) { $rx = 0 }
-            if ($ry -lt 0) { $ry = 0 }
-            if ($rx + $rw -gt $sb.Width) { $rw = $sb.Width - $rx }
-            if ($ry + $rh -gt $sb.Height) { $rh = $sb.Height - $ry }
-            if ($rw -le 0 -or $rh -le 0) { Log '抓屏: 区域超出屏幕'; return }
-        }
+        if ($rw -le 0 -or $rh -le 0) { Log '抓屏: 区域无效'; return }
+        if ($rx -lt 0) { $rx = 0 }
+        if ($ry -lt 0) { $ry = 0 }
+        if ($rx + $rw -gt $sb.Width) { $rw = $sb.Width - $rx }
+        if ($ry + $rh -gt $sb.Height) { $rh = $sb.Height - $ry }
+        if ($rw -le 0 -or $rh -le 0) { Log '抓屏: 区域超出屏幕'; return }
     
-        $bmp = $followBmp
-        if (-not $bmp) {
-            $bmp = New-Object System.Drawing.Bitmap($rw, $rh, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
-            $g = [System.Drawing.Graphics]::FromImage($bmp)
-            try {
-                # CopyFromScreen 没有 6 个 int 的重载，块尺寸必须传 System.Drawing.Size。
-                # 锁屏时会抛异常，只提示，不影响其它功能
-                $g.CopyFromScreen($rx, $ry, 0, 0, (New-Object System.Drawing.Size($rw, $rh)))
-            } catch {
-                Log ("抓屏失败: {0}（屏幕被锁定时抓不了）" -f $_.Exception.Message)
-                $bmp.Dispose()
-                return
-            } finally {
-                $g.Dispose()
-            }
+        $bmp = New-Object System.Drawing.Bitmap($rw, $rh, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
+        $g = [System.Drawing.Graphics]::FromImage($bmp)
+        try {
+            # CopyFromScreen 没有 6 个 int 的重载，块尺寸必须传 System.Drawing.Size。
+            # 锁屏时会抛异常，只提示，不影响其它功能
+            $g.CopyFromScreen($rx, $ry, 0, 0, (New-Object System.Drawing.Size($rw, $rh)))
+        } catch {
+            Log ("抓屏失败: {0}（屏幕被锁定时抓不了）" -f $_.Exception.Message)
+            $bmp.Dispose()
+            return
+        } finally {
+            $g.Dispose()
         }
     } finally {
         if ('F103Dpi' -as [type] -and $hctx -ne [IntPtr]::Zero) { [F103Dpi]::PopAware($hctx) }
@@ -1154,45 +1090,6 @@ function Grab-ScreenAndSend {
 
 # 框选截图：冻结整屏 -> 拖一个矩形 -> 返回 Rectangle（Esc/右键取消返回 $null）
 # 从可见窗口里选一个作为"跟随目标"
-function Select-TargetWindow {
-    if (-not ('WinCap' -as [type])) { Log '选窗口: 只支持打包版'; return }
-    $raw = [WinCap]::ListWindows()
-    $items = @()
-    foreach ($ln in ($raw -split "`n")) {
-        $ln = $ln.Trim()
-        if (-not $ln) { continue }
-        $f = $ln -split "`t"
-        if ($f.Count -ge 3) { $items += [pscustomobject]@{ Hwnd = [long]$f[0]; Size = $f[1]; Title = $f[2] } }
-    }
-    if ($items.Count -eq 0) { Log '选窗口: 没找到可见窗口'; return }
-
-    $dlg = New-Object System.Windows.Forms.Form
-    $dlg.Text = '选择要跟随的窗口（PrintWindow，被遮挡也能抓）'
-    $dlg.ClientSize = New-Object System.Drawing.Size(560, 400)
-    $dlg.StartPosition = 'CenterParent'
-    $lb = New-Object System.Windows.Forms.ListBox
-    $lb.Location = New-Object System.Drawing.Point(10, 10)
-    $lb.Size = New-Object System.Drawing.Size(540, 340)
-    foreach ($it in $items) { [void]$lb.Items.Add(('[{0}] {1}' -f $it.Size, $it.Title)) }
-    if ($lb.Items.Count -gt 0) { $lb.SelectedIndex = 0 }
-    $ok = New-Object System.Windows.Forms.Button
-    $ok.Text = '确定'; $ok.Location = New-Object System.Drawing.Point(370, 360); $ok.Size = New-Object System.Drawing.Size(80, 28)
-    $ok.DialogResult = [System.Windows.Forms.DialogResult]::OK
-    $cancel = New-Object System.Windows.Forms.Button
-    $cancel.Text = '取消'; $cancel.Location = New-Object System.Drawing.Point(460, 360); $cancel.Size = New-Object System.Drawing.Size(80, 28)
-    $cancel.DialogResult = [System.Windows.Forms.DialogResult]::Cancel
-    $dlg.Controls.AddRange(@($lb, $ok, $cancel))
-    $dlg.AcceptButton = $ok
-    $dlg.CancelButton = $cancel
-    $res = $dlg.ShowDialog($form)
-    $sel = $lb.SelectedIndex
-    $dlg.Dispose()
-    if ($res -ne [System.Windows.Forms.DialogResult]::OK -or $sel -lt 0) { return }
-    $script:followHwnd = $items[$sel].Hwnd
-    $script:followTitle = $items[$sel].Title
-    $chkFollow.Checked = $true
-    Log ('跟随窗口: {0}  (hwnd={1}, {2})' -f $script:followTitle, $script:followHwnd, $items[$sel].Size)
-}
 
 function Select-ScreenRect {
     # 框选也要物理像素：临时切 DPI 感知，选区窗口设成物理分辨率，鼠标坐标也就是物理坐标
