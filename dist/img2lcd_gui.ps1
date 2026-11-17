@@ -22,7 +22,7 @@ $script:lowResW = 0
 
 # ---- 会话日志（文件 + 界面）----
 # 卡死时窗口可能不响应，但文件里的最后几行能告诉我们卡在哪一步
-$script:guiBuild = '2026-11-17y'
+$script:guiBuild = '2026-11-17z'
 # 工具自身所在目录：直接用 powershell -File 跑时有 $PSScriptRoot；
 # 被打包程序托管运行（PowerShell SDK runspace）时 $PSScriptRoot 可能为空，退回当前目录。
 $script:toolDir = if ($PSScriptRoot) { $PSScriptRoot } else { (Get-Location).Path }
@@ -1302,6 +1302,24 @@ function Send-CurrentFrame {
     Set-Busy $true
     $sp = $null
     try {
+        # 发帧前把帧头/结构打出来：抓屏帧和图片帧到底有没有区别，一看就知道
+        if ($script:frame.Length -ge 8) {
+            $fv = [char]$script:frame[2]; $fm = $script:frame[3]
+            $fw = [int]$script:frame[4] -bor ([int]$script:frame[5] -shl 8)
+            $fh = [int]$script:frame[6] -bor ([int]$script:frame[7] -shl 8)
+            $info = ''
+            if ($fv -eq '2' -and $fm -eq 1) {
+                $pp = 8; $px = 0; $runs = 0; $zeroRuns = 0
+                while ($pp + 1 -lt $script:frame.Length) {
+                    $r = [int]$script:frame[$pp]; $px += $r; $runs++
+                    if ($r -eq 0) { $zeroRuns++ }
+                    $pp += 2
+                }
+                $info = ("runs={0} px={1} 期望={2} 零长run={3}" -f $runs, $px, ($fw * $fh), $zeroRuns)
+            }
+            Log ("帧头: {0} -> v{1} mode={2} {3}x{4} {5} B {6}" -f `
+                (($script:frame[0..7] | ForEach-Object { $_.ToString('X2') }) -join ' '), $fv, $fm, $fw, $fh, $script:frame.Length, $info)
+        }
         if ($script:hasSender -and -not $script:useLegacySend) {
             # 打包版：串口读写全在 C# 后台线程，UI 线程不碰端口
             if (-not [F103Port]::Start($portName, $baudRate, 1000)) {
