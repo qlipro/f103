@@ -1081,14 +1081,7 @@ function Start-ContinuousCapture {
     $sp = $null
     $n = 0
     $tStart = Get-Date
-    $tLog = Get-Date
-    try {
-        # 连续抓屏期间最小化本窗口：最小化的窗口不会被截进画面，
-        # 任务栏还留着按钮，随时能点回来按"停止"
-        if ($chkHideMe.Checked -and $form.WindowState -ne 'Minimized') {
-            $form.WindowState = 'Minimized'
-            Start-Sleep -Milliseconds 150
-            [System.Windows.Forms.Application]::DoEvents()
+        # 连续抓屏不再自动最小化：否则够不着画质/色彩控件；需要干净画面就把窗口挪出框选范围
         }
         $sp = Open-Port $portName $baudRate
         $script:sp = $sp
