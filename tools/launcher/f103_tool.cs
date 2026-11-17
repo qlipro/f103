@@ -134,6 +134,26 @@ public static class F103Port
         lock (_lock) { _list = null; }
     }
 
+    // Write one frame in 4 KB chunks with a scheduler yield between chunks.
+    //
+    // A single big Write() lets the USB-serial driver push a long uninterrupted
+    // burst at the line rate; the board's 1 KB RX ring then overruns and the
+    // picture tears. Chunking + Yield gives the same pacing the old
+    // PowerShell sender had (it called DoEvents between chunks), which is what
+    // the board was tuned against.
+    private static void WriteFrame(byte[] frame)
+    {
+        const int chunk = 4096;
+        int len = frame.Length;
+        for (int off = 0; off < len; off += chunk)
+        {
+            int n = len - off;
+            if (n > chunk) { n = chunk; }
+            _sp.Write(frame, off, n);
+            Thread.Sleep(0);
+        }
+    }
+
     private static void Worker()
     {
         try
@@ -156,7 +176,7 @@ public static class F103Port
                 {
                     if (_quit) { return; }
                     lock (_lock) { if (!_playing) { return; } }
-                    _sp.Write(frame, 0, frame.Length);
+                    WriteFrame(frame);
                     Interlocked.Increment(ref _framesSent);
                     if (gap > 0)
                     {

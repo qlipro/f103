@@ -13,11 +13,12 @@ Add-Type -AssemblyName System.Drawing
 # 串口读写全在它的后台线程上，UI 线程零 I/O。
 # 直接 powershell -File 跑脚本时没有这个类型，自动退回同步发送路径。
 $script:hasSender = [bool]('F103Port' -as [type])
+$script:useLegacySend = $false
 [System.Windows.Forms.Application]::EnableVisualStyles()
 
 # ---- 会话日志（文件 + 界面）----
 # 卡死时窗口可能不响应，但文件里的最后几行能告诉我们卡在哪一步
-$script:guiBuild = '2026-11-17r'
+$script:guiBuild = '2026-11-17s'
 # 工具自身所在目录：直接用 powershell -File 跑时有 $PSScriptRoot；
 # 被打包程序托管运行（PowerShell SDK runspace）时 $PSScriptRoot 可能为空，退回当前目录。
 $script:toolDir = if ($PSScriptRoot) { $PSScriptRoot } else { (Get-Location).Path }
@@ -256,7 +257,7 @@ function New-PreviewBitmap {
 
 $form = New-Object System.Windows.Forms.Form
 $form.Text = 'LCD 图片/动图转换发送  (128x160 RGB565)'
-$form.ClientSize = New-Object System.Drawing.Size(660, 696)
+$form.ClientSize = New-Object System.Drawing.Size(660, 716)
 $form.StartPosition = 'CenterScreen'
 $form.AllowDrop = $true
 $form.FormBorderStyle = 'FixedSingle'
@@ -376,7 +377,7 @@ $txtGainB.Add_Leave({ if (-not $script:playing -and $script:srcImg) { Show-Frame
 $grpShot = New-Object System.Windows.Forms.GroupBox
 $grpShot.Text = '屏幕抓取'
 $grpShot.Location = New-Object System.Drawing.Point(14, 638)
-$grpShot.Size = New-Object System.Drawing.Size(266, 50)
+$grpShot.Size = New-Object System.Drawing.Size(266, 68)
 $form.Controls.Add($grpShot)
 
 $lblRegion = New-Object System.Windows.Forms.Label
@@ -403,6 +404,18 @@ $btnPickRect.Location = New-Object System.Drawing.Point(174, 26)
 $btnPickRect.Size = New-Object System.Drawing.Size(86, 22)
 $grpShot.Controls.Add($btnPickRect)
 
+# 旧发送方式：不走 C# 后台线程，回到 UI 线程分块写。
+# 用来对比"花屏"是发送时序的问题还是板子本身跟不上。
+$chkLegacy = New-Object System.Windows.Forms.CheckBox
+$chkLegacy.Text = '旧发送（UI 线程分块，遇到花屏可试）'
+$chkLegacy.Location = New-Object System.Drawing.Point(6, 48)
+$chkLegacy.Size = New-Object System.Drawing.Size(254, 18)
+$grpShot.Controls.Add($chkLegacy)
+$chkLegacy.Add_CheckedChanged({
+    $script:useLegacySend = [bool]$chkLegacy.Checked
+    Log ("发送方式: " + $(if ($script:useLegacySend) { '旧（UI 线程分块）' } else { 'C# 后台线程' }))
+})
+
 $btnGrab.Add_Click({ Grab-ScreenAndSend })
 $btnPickRect.Add_Click({
     $r = Select-ScreenRect
@@ -417,7 +430,7 @@ $form.Add_FormClosing({
     # 播放循环的 finally 再去碰 $sp.IsOpen 就会抛 ObjectDisposedException，
     # 异常从 finally 逃出去弹出被置顶窗口盖住的模态框 -> 窗口再也关不掉。
     $script:playing = $false
-    try { if ($script:hasSender) { [F103Port]::Stop() } } catch { }
+    try { if ($script:hasSender -and -not $script:useLegacySend) { [F103Port]::Stop() } } catch { }
     if ($script:sp -and $script:sp.IsOpen) {
         Log '窗口关闭中: 正在停止播放并释放串口...'
     }
@@ -1196,7 +1209,7 @@ function Send-CurrentFrame {
     Set-Busy $true
     $sp = $null
     try {
-        if ($script:hasSender) {
+        if ($script:hasSender -and -not $script:useLegacySend) {
             # 打包版：串口读写全在 C# 后台线程，UI 线程不碰端口
             if (-not [F103Port]::Start($portName, $baudRate, 1000)) {
                 throw ("打开串口失败: " + [F103Port]::LastError)
@@ -1226,7 +1239,7 @@ function Send-CurrentFrame {
     } catch {
         Log ("发送失败: {0}" -f $_.Exception.Message)
     } finally {
-        try { if ($script:hasSender) { [F103Port]::Stop() } } catch { }
+        try { if ($script:hasSender -and -not $script:useLegacySend) { [F103Port]::Stop() } } catch { }
         try {
             if ($sp) {
                 if ($sp.IsOpen) { $sp.Close() }
@@ -1341,7 +1354,7 @@ $btnPlay.Add_Click({
     $btnStop.Enabled = $true
 
     # 打包版（dist\f103_tool.exe 里有 F103Port）：走后台线程发送，UI 完全不碰串口
-    if ($script:hasSender) {
+    if ($script:hasSender -and -not $script:useLegacySend) {
         try {
             Play-WithSender -portName $portName -baudRate $baudRate -gap $gap
         } catch {
@@ -1464,7 +1477,7 @@ $btnPlay.Add_Click({
 
 $btnStop.Add_Click({
     $script:playing = $false
-    try { if ($script:hasSender) { [F103Port]::StopPlay() } } catch { }
+    try { if ($script:hasSender -and -not $script:useLegacySend) { [F103Port]::StopPlay() } } catch { }
     Log '停止请求...'
 })
 
