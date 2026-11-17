@@ -16,8 +16,9 @@ $script:hasSender = [bool]('F103Port' -as [type])
 $script:useLegacySend = $true
 # 抓屏时额外的色阶量化（0=不量化；抓屏用 4 级可再省 20~40% 字节）
 $script:frameLevels = 0
+$script:shotLevels = $null
+$script:encSig = ''   # 播放预编码时的色彩参数签名
 $script:shotLevels = $null   # 上次抓屏选定的量化级别（锁存，避免色调跳动）
-# 抓屏降分辨率放大：>0 表示先缩到 lowResW 宽、再用最近邻放大回 128x160
 $script:lowResW = 0
 [System.Windows.Forms.Application]::EnableVisualStyles()
 
@@ -1660,7 +1661,7 @@ function Set-Busy {
     if ($form.IsDisposed) { return }
     $btnPick.Enabled = -not $busy
     # 播放用的是开播前的预编码缓存，播到一半改补偿系数不会生效，索性禁掉
-    $grpColor.Enabled = -not $busy
+$grpColor.Enabled = $true   # 播放/抓屏期间也允许调色彩，改了会自动重新编码
     if ($busy) {
         $btnSend.Enabled = $false
         $btnSave.Enabled = $false
@@ -1805,6 +1806,7 @@ function Play-WithSender {
         $tot = 0
         foreach ($b in $playBytes) { if ($b) { $tot += $b.Length } }
         Log ("pre-encode done: {0} frames, {1} bytes" -f $script:frameCount, $tot)
+        $script:encSig = '{0}|{1}|{2}|{3}|{4}|{5}' -f $tbR.Value, $tbB.Value, $tbG.Value, $tbBright.Value, $chkDither.Checked, $chkTrueColor.Checked
     } else {
         $playBytes = @($script:frame)
     }
@@ -1936,6 +1938,18 @@ $btnPlay.Add_Click({
 
         while ($script:playing) {
             # 窗口在播放中被关掉后不要再碰任何控件
+            # 色彩/画质参数变了就立刻重新编码（播放中可调）
+            $sigNow = '{0}|{1}|{2}|{3}|{4}|{5}' -f $tbR.Value, $tbB.Value, $tbG.Value, $tbBright.Value, $chkDither.Checked, $chkTrueColor.Checked
+            if ($sigNow -ne $script:encSig) {
+                $script:encSig = $sigNow
+                for ($k2 = 0; $k2 -lt $script:frameCount; $k2++) {
+                    if ($form.IsDisposed) { break }
+                    Show-FrameAt $k2
+                    $playBytes[$k2] = $script:frame
+                }
+                Log '色彩/画质参数变化 -> 已重新编码当前动图'
+            }
+
             if ($form.IsDisposed) { break }
 
             # 预览每 8 帧重画一次就够（每帧 GDI+ 渲染 ~5ms，播放时没必要）；
