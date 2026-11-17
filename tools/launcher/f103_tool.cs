@@ -32,6 +32,10 @@ public static class F103ToolLauncher
 
     private const int SW_HIDE = 0;
 
+    // WinForms 必须在 STA 线程上跑：否则 Control.AllowDrop 会抛
+    // "DragDrop registration failed"，窗口随后就会"未响应"。
+    // powershell.exe -File 默认就是 STA，托管宿主（PowerShell.Create）默认是 MTA。
+    [STAThread]
     public static int Main(string[] args)
     {
         bool selftest = args.Length > 0 &&
@@ -70,8 +74,10 @@ public static class F103ToolLauncher
         {
             // A hosted runspace defaults to the machine execution policy (often
             // Restricted), which refuses to load the .ps1. Bypass for this runspace.
+            // It also defaults to MTA, which breaks WinForms drag&drop -> must be STA.
             InitialSessionState iss = InitialSessionState.CreateDefault();
             iss.ExecutionPolicy = Microsoft.PowerShell.ExecutionPolicy.Bypass;
+            iss.ApartmentState = System.Threading.ApartmentState.STA;
 
             using (Runspace rs = RunspaceFactory.CreateRunspace(iss))
             {
