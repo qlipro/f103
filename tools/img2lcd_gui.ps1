@@ -22,7 +22,7 @@ $script:lowResW = 0
 
 # ---- 会话日志（文件 + 界面）----
 # 卡死时窗口可能不响应，但文件里的最后几行能告诉我们卡在哪一步
-$script:guiBuild = '2026-11-18j'
+$script:guiBuild = '2026-11-18k'
 # 工具自身所在目录：直接用 powershell -File 跑时有 $PSScriptRoot；
 # 被打包程序托管运行（PowerShell SDK runspace）时 $PSScriptRoot 可能为空，退回当前目录。
 $script:toolDir = if ($PSScriptRoot) { $PSScriptRoot } else { (Get-Location).Path }
@@ -76,6 +76,27 @@ public static class LcdFrameEncoder
     public static byte[] Build(byte[] bgra, int w, int h, int stride, bool compress,
                                double rGain, double bGain, int levels)
     {
+        return Build(bgra, w, h, stride, compress, rGain, bGain, levels, 1.0, 0);
+    }
+
+    // gamma=1.0 且 bright=0 时与上面的 8 参数版本完全等价。
+    // gamma>1 提亮中间调（补偿面板偏暗），bright 是线性偏移；用 256 项查表，避免逐像素 Math.Pow。
+    public static byte[] Build(byte[] bgra, int w, int h, int stride, bool compress,
+                               double rGain, double bGain, int levels, double gamma, int bright)
+    {
+        byte[] lut = new byte[256];
+        {
+            double g_ = (gamma > 0.05) ? gamma : 1.0;
+            double inv = 1.0 / g_;
+            for (int k = 0; k < 256; k++)
+            {
+                double v = (g_ == 1.0) ? k : 255.0 * System.Math.Pow(k / 255.0, inv);
+                v += bright;
+                if (v > 255.0) { v = 255.0; }
+                if (v < 0.0) { v = 0.0; }
+                lut[k] = (byte)(v + 0.5);
+            }
+        }
         double step = levels > 1 ? 255.0 / (levels - 1) : 0.0;
         byte[] px = new byte[w * h];
         for (int y = 0; y < h; y++)
@@ -90,7 +111,10 @@ public static class LcdFrameEncoder
                 // 色彩补偿：面板偏冷时把 R 拉高、B 压低（系数由界面给，1.0 = 不补偿）
                 int rr = (int)(r * rGain); if (rr > 255) rr = 255; else if (rr < 0) rr = 0;
                 int bb = (int)(b * bGain); if (bb > 255) bb = 255; else if (bb < 0) bb = 0;
-                int gg = g;
+                // gamma / 亮度校正（查表）
+                rr = lut[rr];
+                bb = lut[bb];
+                int gg = lut[g];
                 if (levels > 1)
                 {
                     rr = (int)(System.Math.Round(rr / step) * step);
@@ -236,7 +260,7 @@ function New-ConvertedBitmap {
 
 function Get-FrameBytes {
     param([System.Drawing.Bitmap]$bmp, [bool]$compress = $true,
-          [double]$rGain = 1.0, [double]$bGain = 1.0, [int]$levels = 0)
+          [double]$rGain = 1.0, [double]$bGain = 1.0, [int]$levels = 0, [double]$gamma = 1.0, [int]$bright = 0)
 
     $rect = New-Object System.Drawing.Rectangle(0, 0, $W, $H)
     $data = $bmp.LockBits($rect, [System.Drawing.Imaging.ImageLockMode]::ReadOnly, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
@@ -258,7 +282,7 @@ function Get-FrameBytes {
         $stride = $rowBytes
     }
 
-    return [LcdFrameEncoder]::Build($raw, $W, $H, $stride, $compress, $rGain, $bGain, $levels)
+    return [LcdFrameEncoder]::Build($raw, $W, $H, $stride, $compress, $rGain, $bGain, $levels, $gamma, $bright)
 }
 
 function New-PreviewBitmap {
@@ -282,7 +306,7 @@ function New-PreviewBitmap {
 
 $form = New-Object System.Windows.Forms.Form
 $form.Text = 'LCD 图片/动图转换发送  (128x160 RGB565)'
-$form.ClientSize = New-Object System.Drawing.Size(660, 756)
+$form.ClientSize = New-Object System.Drawing.Size(660, 776)
 $form.StartPosition = 'CenterScreen'
 $form.AllowDrop = $true
 $form.FormBorderStyle = 'FixedSingle'
@@ -352,7 +376,7 @@ $form.Controls.Add($btnExit)
 $grpColor = New-Object System.Windows.Forms.GroupBox
 $grpColor.Text = '色彩补偿（面板偏冷时）'
 $grpColor.Location = New-Object System.Drawing.Point(14, 592)
-$grpColor.Size = New-Object System.Drawing.Size(266, 40)
+$grpColor.Size = New-Object System.Drawing.Size(266, 70)
 $form.Controls.Add($grpColor)
 
 $chkColor = New-Object System.Windows.Forms.CheckBox
@@ -396,10 +420,46 @@ $chkColor.Add_CheckedChanged({ if (-not $script:playing -and $script:srcImg) { S
 $btnGainReset.Add_Click({
     $txtGainR.Text = '1.00'
     $txtGainB.Text = '1.00'
+    $txtGamma.Text = '1.00'
+    $txtBright.Text = '0'
     if (-not $script:playing -and $script:srcImg) { Show-FrameAt 0 }
 })
 $txtGainR.Add_Leave({ if (-not $script:playing -and $script:srcImg) { Show-FrameAt 0 } })
 $txtGainB.Add_Leave({ if (-not $script:playing -and $script:srcImg) { Show-FrameAt 0 } })
+
+# 第二行：gamma（补偿面板偏暗）与亮度偏移
+$lblGamma = New-Object System.Windows.Forms.Label
+$lblGamma.Text = 'G'
+$lblGamma.Location = New-Object System.Drawing.Point(6, 47)
+$lblGamma.Size = New-Object System.Drawing.Size(16, 18)
+$grpColor.Controls.Add($lblGamma)
+
+$txtGamma = New-Object System.Windows.Forms.TextBox
+$txtGamma.Text = '1.00'
+$txtGamma.Location = New-Object System.Drawing.Point(24, 44)
+$txtGamma.Size = New-Object System.Drawing.Size(40, 22)
+$grpColor.Controls.Add($txtGamma)
+
+$lblBright = New-Object System.Windows.Forms.Label
+$lblBright.Text = '亮度'
+$lblBright.Location = New-Object System.Drawing.Point(70, 47)
+$lblBright.Size = New-Object System.Drawing.Size(32, 18)
+$grpColor.Controls.Add($lblBright)
+
+$txtBright = New-Object System.Windows.Forms.TextBox
+$txtBright.Text = '0'
+$txtBright.Location = New-Object System.Drawing.Point(104, 44)
+$txtBright.Size = New-Object System.Drawing.Size(40, 22)
+$grpColor.Controls.Add($txtBright)
+
+$lblGammaTip = New-Object System.Windows.Forms.Label
+$lblGammaTip.Text = 'G>1 提亮中间调'
+$lblGammaTip.Location = New-Object System.Drawing.Point(150, 47)
+$lblGammaTip.Size = New-Object System.Drawing.Size(110, 18)
+$grpColor.Controls.Add($lblGammaTip)
+
+$txtGamma.Add_Leave({ if (-not $script:playing -and $script:srcImg) { Show-FrameAt 0 } })
+$txtBright.Add_Leave({ if (-not $script:playing -and $script:srcImg) { Show-FrameAt 0 } })
 
 # ---- 屏幕抓取（把电脑屏幕当前画面抓下来，按同样的缩放/量化/发送流程发出去）----
 $grpShot = New-Object System.Windows.Forms.GroupBox
@@ -730,14 +790,19 @@ function Sync-BoardBaud {
 
 # 面板偏冷时的色彩补偿系数（量化成 RGB332 之前对 R/B 做增益）
 function Get-ColorGain {
-    $rg = 1.0
-    $bg = 1.0
-    if (-not $chkColor.Checked) { return @(1.0, 1.0) }
+    # 返回 R增益、B增益、gamma、亮度
+    $rg = 1.0; $bg = 1.0; $gm = 1.0; $br = 0
+    if (-not $chkColor.Checked) { return @(1.0, 1.0, 1.0, 0) }
     [void][double]::TryParse($txtGainR.Text, [ref]$rg)
     [void][double]::TryParse($txtGainB.Text, [ref]$bg)
+    [void][double]::TryParse($txtGamma.Text, [ref]$gm)
+    [void][int]::TryParse($txtBright.Text, [ref]$br)
     if ($rg -le 0) { $rg = 1.0 }
     if ($bg -le 0) { $bg = 1.0 }
-    return @($rg, $bg)
+    if ($gm -le 0.05) { $gm = 1.0 }
+    if ($br -gt 64) { $br = 64 }
+    if ($br -lt -64) { $br = -64 }
+    return @($rg, $bg, $gm, $br)
 }
 
 # 抓屏幕 -> 走和"发图"完全同一条管线（缩放 + 色彩补偿 + RGB332/RLE）-> 发送
@@ -1091,7 +1156,7 @@ function Show-FrameAt {
     }
     $gains          = Get-ColorGain
     $script:frame   = Get-FrameBytes -bmp $script:convBmp -compress $chkCompress.Checked -levels $script:frameLevels `
-                                    -rGain $gains[0] -bGain $gains[1]
+                                    -rGain $gains[0] -bGain $gains[1] -gamma $gains[2] -bright $gains[3]
     $script:pvBmp   = New-PreviewBitmap -bmp $script:convBmp -scale $SCALE
     $pic.Image = $script:pvBmp
 
