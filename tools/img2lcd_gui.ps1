@@ -12,7 +12,7 @@ Add-Type -AssemblyName System.Drawing
 
 # ---- 会话日志（文件 + 界面）----
 # 卡死时窗口可能不响应，但文件里的最后几行能告诉我们卡在哪一步
-$script:guiBuild = '2026-11-17j'
+$script:guiBuild = '2026-11-17k'
 $script:logFile  = Join-Path $PSScriptRoot 'img2lcd_gui.log'
 try {
     if ((Test-Path -LiteralPath $script:logFile) -and
@@ -233,7 +233,7 @@ function New-PreviewBitmap {
 
 $form = New-Object System.Windows.Forms.Form
 $form.Text = 'LCD 图片/动图转换发送  (128x160 RGB565)'
-$form.ClientSize = New-Object System.Drawing.Size(660, 640)
+$form.ClientSize = New-Object System.Drawing.Size(660, 696)
 $form.StartPosition = 'CenterScreen'
 $form.AllowDrop = $true
 $form.FormBorderStyle = 'FixedSingle'
@@ -348,6 +348,33 @@ $btnGainReset.Add_Click({
 })
 $txtGainR.Add_Leave({ if (-not $script:playing -and $script:srcImg) { Show-FrameAt 0 } })
 $txtGainB.Add_Leave({ if (-not $script:playing -and $script:srcImg) { Show-FrameAt 0 } })
+
+# ---- 屏幕抓取（把电脑屏幕当前画面抓下来，按同样的缩放/量化/发送流程发出去）----
+$grpShot = New-Object System.Windows.Forms.GroupBox
+$grpShot.Text = '屏幕抓取'
+$grpShot.Location = New-Object System.Drawing.Point(14, 638)
+$grpShot.Size = New-Object System.Drawing.Size(266, 50)
+$form.Controls.Add($grpShot)
+
+$lblRegion = New-Object System.Windows.Forms.Label
+$lblRegion.Text = '区域 x,y,w,h（可空=全屏）'
+$lblRegion.Location = New-Object System.Drawing.Point(6, 14)
+$lblRegion.Size = New-Object System.Drawing.Size(230, 18)
+$grpShot.Controls.Add($lblRegion)
+
+$txtRegion = New-Object System.Windows.Forms.TextBox
+$txtRegion.Text = ''
+$txtRegion.Location = New-Object System.Drawing.Point(6, 28)
+$txtRegion.Size = New-Object System.Drawing.Size(110, 20)
+$grpShot.Controls.Add($txtRegion)
+
+$btnGrab = New-Object System.Windows.Forms.Button
+$btnGrab.Text = '抓屏并发送'
+$btnGrab.Location = New-Object System.Drawing.Point(120, 26)
+$btnGrab.Size = New-Object System.Drawing.Size(136, 22)
+$grpShot.Controls.Add($btnGrab)
+
+$btnGrab.Add_Click({ Grab-ScreenAndSend })
 
 $form.Add_FormClosing({
     # 只发停止信号，绝不在这里 Close/Dispose 串口：
@@ -610,7 +637,8 @@ function Sync-BoardBaud {
 }
 
 # 面板偏冷时的色彩补偿系数（量化成 RGB332 之前对 R/B 做增益）
-function Get-ColorGain {    $rg = 1.0
+function Get-ColorGain {
+    $rg = 1.0
     $bg = 1.0
     if (-not $chkColor.Checked) { return @(1.0, 1.0) }
     [void][double]::TryParse($txtGainR.Text, [ref]$rg)
@@ -618,6 +646,60 @@ function Get-ColorGain {    $rg = 1.0
     if ($rg -le 0) { $rg = 1.0 }
     if ($bg -le 0) { $bg = 1.0 }
     return @($rg, $bg)
+}
+
+# 抓屏幕 -> 走和"发图"完全同一条管线（缩放 + 色彩补偿 + RGB332/RLE）-> 发送
+# 区域框填 "x,y,w,h"（可只写 x,y，表示从该点到屏幕右下角），留空 = 全屏。
+function Grab-ScreenAndSend {
+    if ($script:playing) { Log '抓屏: 播放中不能抓'; return }
+
+    $sb = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+
+    # 解析区域
+    $x = 0; $y = 0; $w = $sb.Width; $h = $sb.Height
+    $txt = $txtRegion.Text.Trim()
+    if ($txt) {
+        $nums = @($txt -split ',' | ForEach-Object { if ($_ -match '^\d+$') { [int]$_ } else { 0 } })
+        if ($nums.Count -ge 2) {
+            $x = [Math]::Max(0, $nums[0])
+            $y = [Math]::Max(0, $nums[1])
+            if ($nums.Count -ge 3 -and $nums[2] -gt 0) { $w = $nums[2] } else { $w = $sb.Width - $x }
+            if ($nums.Count -ge 4 -and $nums[3] -gt 0) { $h = $nums[3] } else { $h = $sb.Height - $y }
+            if ($x + $w -gt $sb.Width) { $w = $sb.Width - $x }
+            if ($y + $h -gt $sb.Height) { $h = $sb.Height - $y }
+        }
+        if ($w -le 0 -or $h -le 0) { Log ("抓屏: 区域无效 -> {0}" -f $txt); return }
+    }
+    if ($w -le 0 -or $h -le 0) { Log '抓屏: 屏幕区域无效'; return }
+
+    $bmp = New-Object System.Drawing.Bitmap($w, $h, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
+    $g = [System.Drawing.Graphics]::FromImage($bmp)
+    try {
+        # CopyFromScreen 没有 6 个 int 的重载，块尺寸必须传 System.Drawing.Size。
+        # 锁屏时会抛异常，只提示，不影响其它功能
+        $g.CopyFromScreen($x, $y, 0, 0, (New-Object System.Drawing.Size($w, $h)))
+    } catch {
+        Log ("抓屏失败: {0}（屏幕被锁定时抓不了）" -f $_.Exception.Message)
+        return
+    } finally {
+        $g.Dispose()
+    }
+
+    Log ("抓屏: 区域 ({0},{1}) {2}x{3}（屏幕 {4}x{5}）" -f $x, $y, $w, $h, $sb.Width, $sb.Height)
+
+    # 替换当前图片，走和载入图片完全一样的渲染 + 编码路径
+    if ($script:srcImg) { try { $script:srcImg.Dispose() } catch { } }
+    $script:srcImg      = $bmp
+    $script:gifDim      = $null
+    $script:frameCount  = 1
+    $script:frameDelays = @(0)
+    $lblAnim.Text = '屏幕抓取'
+
+    Show-FrameAt 0
+    Log ("抓屏完成: 编码后 {0} 字节" -f $script:frame.Length)
+
+    # 复用发送路径（含波特率同步）
+    Send-CurrentFrame
 }
 
 function Show-FrameAt {
@@ -945,7 +1027,9 @@ $rbFit.Add_CheckedChanged({ if (-not $script:playing) { Show-FrameAt 0 } })
 $rbFill.Add_CheckedChanged({ if (-not $script:playing) { Show-FrameAt 0 } })
 $rbStretch.Add_CheckedChanged({ if (-not $script:playing) { Show-FrameAt 0 } })
 
-$btnSend.Add_Click({
+function Send-CurrentFrame {
+    param([switch]$Force)
+
     if (-not $script:frame) { return }
     if (-not $cmbPort.SelectedItem) {
         Log '提示: 请选择串口'; return
@@ -977,7 +1061,9 @@ $btnSend.Add_Click({
         $script:sp = $null
         Set-Busy $false
     }
-})
+}
+
+$btnSend.Add_Click({ Send-CurrentFrame })
 
 $btnPlay.Add_Click({
     if (-not $script:srcImg) { return }
