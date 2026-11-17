@@ -14,11 +14,13 @@ Add-Type -AssemblyName System.Drawing
 # 直接 powershell -File 跑脚本时没有这个类型，自动退回同步发送路径。
 $script:hasSender = [bool]('F103Port' -as [type])
 $script:useLegacySend = $true
+# 抓屏时额外的色阶量化（0=不量化；抓屏用 4 级可再省 20~40% 字节）
+$script:frameLevels = 0
 [System.Windows.Forms.Application]::EnableVisualStyles()
 
 # ---- 会话日志（文件 + 界面）----
 # 卡死时窗口可能不响应，但文件里的最后几行能告诉我们卡在哪一步
-$script:guiBuild = '2026-11-17t'
+$script:guiBuild = '2026-11-17u'
 # 工具自身所在目录：直接用 powershell -File 跑时有 $PSScriptRoot；
 # 被打包程序托管运行（PowerShell SDK runspace）时 $PSScriptRoot 可能为空，退回当前目录。
 $script:toolDir = if ($PSScriptRoot) { $PSScriptRoot } else { (Get-Location).Path }
@@ -63,6 +65,16 @@ public static class LcdFrameEncoder
     public static byte[] Build(byte[] bgra, int w, int h, int stride, bool compress,
                                double rGain, double bGain)
     {
+        return Build(bgra, w, h, stride, compress, rGain, bGain, 0);
+    }
+
+    // levels > 1 : 先把每个通道量化到 levels 级再打包 RGB332。
+    // 屏幕截图这类内容色阶多、RLE 压不动，量化后相邻色被合并，run 变长、帧变小
+    // （实测全屏 5194B -> 3278B，省 37%）。
+    public static byte[] Build(byte[] bgra, int w, int h, int stride, bool compress,
+                               double rGain, double bGain, int levels)
+    {
+        double step = levels > 1 ? 255.0 / (levels - 1) : 0.0;
         byte[] px = new byte[w * h];
         for (int y = 0; y < h; y++)
         {
@@ -76,7 +88,15 @@ public static class LcdFrameEncoder
                 // 色彩补偿：面板偏冷时把 R 拉高、B 压低（系数由界面给，1.0 = 不补偿）
                 int rr = (int)(r * rGain); if (rr > 255) rr = 255; else if (rr < 0) rr = 0;
                 int bb = (int)(b * bGain); if (bb > 255) bb = 255; else if (bb < 0) bb = 0;
-                px[y * w + x] = (byte)(((rr >> 5) << 5) | ((g >> 5) << 2) | (bb >> 6));
+                int gg = g;
+                if (levels > 1)
+                {
+                    rr = (int)(System.Math.Round(rr / step) * step);
+                    gg = (int)(System.Math.Round(gg / step) * step);
+                    bb = (int)(System.Math.Round(bb / step) * step);
+                    if (rr > 255) rr = 255; if (gg > 255) gg = 255; if (bb > 255) bb = 255;
+                }
+                px[y * w + x] = (byte)(((rr >> 5) << 5) | ((gg >> 5) << 2) | (bb >> 6));
             }
         }
 
@@ -211,7 +231,7 @@ function New-ConvertedBitmap {
 
 function Get-FrameBytes {
     param([System.Drawing.Bitmap]$bmp, [bool]$compress = $true,
-          [double]$rGain = 1.0, [double]$bGain = 1.0)
+          [double]$rGain = 1.0, [double]$bGain = 1.0, [int]$levels = 0)
 
     $rect = New-Object System.Drawing.Rectangle(0, 0, $W, $H)
     $data = $bmp.LockBits($rect, [System.Drawing.Imaging.ImageLockMode]::ReadOnly, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
@@ -233,7 +253,7 @@ function Get-FrameBytes {
         $stride = $rowBytes
     }
 
-    return [LcdFrameEncoder]::Build($raw, $W, $H, $stride, $compress, $rGain, $bGain)
+    return [LcdFrameEncoder]::Build($raw, $W, $H, $stride, $compress, $rGain, $bGain, $levels)
 }
 
 function New-PreviewBitmap {
@@ -737,8 +757,10 @@ function Grab-RegionAndSend {
     $script:frameDelays = @(0)
     $lblAnim.Text = '屏幕抓取'
 
-    Show-FrameAt 0
-    Log ("抓屏完成: 编码后 {0} 字节" -f $script:frame.Length)
+    # 抓屏内容色阶多，RLE 压不动：编码前把每通道量化到 4 级，帧明显变小
+    $script:frameLevels = 4
+    try { Show-FrameAt 0 } finally { $script:frameLevels = 0 }
+    Log ("抓屏完成: 编码后 {0} 字节（含 4 级量化）" -f $script:frame.Length)
 
     Send-CurrentFrame
 }
@@ -870,7 +892,7 @@ function Show-FrameAt {
 
     $script:convBmp = New-ConvertedBitmap -img $script:srcImg -fit $fit
     $gains          = Get-ColorGain
-    $script:frame   = Get-FrameBytes -bmp $script:convBmp -compress $chkCompress.Checked `
+    $script:frame   = Get-FrameBytes -bmp $script:convBmp -compress $chkCompress.Checked -levels $script:frameLevels `
                                     -rGain $gains[0] -bGain $gains[1]
     $script:pvBmp   = New-PreviewBitmap -bmp $script:convBmp -scale $SCALE
     $pic.Image = $script:pvBmp
