@@ -1005,11 +1005,6 @@ void Display_Enter(void)
     ctl_idx = 0;
     uart_set_baud(disp_baud);
 
-    /* Re-init the panel on every entry.  If a stray command or a half frame ever
-       left the controller in a bad state (the white screen that then ignores all
-       drawing), re-entering display mode is the only software recovery; without
-       this you had to unplug USB.  LCD_Init() costs ~255 ms of delays. */
-    LCD_Init();
     LCD_Clear(BLACK);
 #if DISP_RX_DIAG
     {
