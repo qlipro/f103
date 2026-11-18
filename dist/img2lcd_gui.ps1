@@ -25,7 +25,7 @@ $script:useNewEnc = $false   # 自适应色深 / v4 图块编码器开关（界�
 
 # ---- 会话日志（文件 + 界面）----
 # 卡死时窗口可能不响应，但文件里的最后几行能告诉我们卡在哪一步
-$script:guiBuild = '2026-11-18-v4'
+$script:guiBuild = '2026-11-19-usb'
 # 工具自身所在目录：直接用 powershell -File 跑时有 $PSScriptRoot；
 # 被打包程序托管运行（PowerShell SDK runspace）时 $PSScriptRoot 可能为空，退回当前目录。
 $script:toolDir = if ($PSScriptRoot) { $PSScriptRoot } else { (Get-Location).Path }
@@ -40,6 +40,41 @@ $script:cfg = @{
     SmallFrameBase  = 10000     # 勾"限制帧大小"时的 2 Mbps 预算
     SendTimeoutMs   = 5000      # 一次发送最长等待
     DrainRatio      = 0.075     # 发完按波特率留的排空时间比例
+    # 原生 USB CDC 直连（F103 的 USB 版固件）：实测整速推 310~440 KB/s，
+    # 板子侧积压 0、溢出 0（CDC NAK 反压不丢字节），所以按 300 KB/s 估链路即可。
+    UsbBytesPerSec  = 300000
+}
+
+# ---- USB CDC 直连识别 ----
+# 板子原生 USB（ST VID/PID 0483:5740）枚举成"USB 串行设备"，波特率对它无意义。
+# 识别方式：读注册表把 COM 名映射回 USB 设备实例（本机 WMI 被限制，查不到）。
+$script:usbPortCache = @{}
+
+function Test-UsbCdcPort {
+    param([string]$portName)
+    if (-not $portName) { return $false }
+    if ($script:usbPortCache.ContainsKey($portName)) { return [bool]$script:usbPortCache[$portName] }
+    $isUsb = $false
+    try {
+        foreach ($vid in Get-ChildItem 'HKLM:\SYSTEM\CurrentControlSet\Enum\USB' -ErrorAction Stop) {
+            if ($vid.PSChildName -notmatch '^VID_0483&PID_5740') { continue }
+            foreach ($inst in Get-ChildItem $vid.PSPath -ErrorAction SilentlyContinue) {
+                $dp = Join-Path $inst.PSPath 'Device Parameters'
+                $pn = (Get-ItemProperty -LiteralPath $dp -ErrorAction SilentlyContinue).PortName
+                if ($pn -eq $portName) { $isUsb = $true; break }
+            }
+            if ($isUsb) { break }
+        }
+    } catch { }
+    $script:usbPortCache[$portName] = $isUsb
+    return $isUsb
+}
+
+function Get-LinkBytesPerSec {
+    # 连续抓屏用的链路字节率：USB 直连按实测，串口按 2 Mbps + 探针的实测值。
+    param([string]$portName)
+    if (Test-UsbCdcPort $portName) { return [int]$script:cfg.UsbBytesPerSec }
+    return [int]$script:cfg.LinkBytesPerSec
 }
 # 连续抓屏的"快路径"开关：True 时缩放用 Bilinear、预览每 3 帧才刷一次，
 # 把每帧 60ms 左右的抓屏/编码开销压下来（实测墙钟 102 KB/s 而链路有 215 KB/s，差的就是它）。
@@ -766,6 +801,8 @@ function Log {
 
 function Refresh-Ports {
     $cmbPort.Items.Clear()
+    # 端口列表变了（插拔板子）就丢掉 USB 识别缓存，避免把 COM 名复用给错的设备
+    $script:usbPortCache.Clear()
     $ports = [System.IO.Ports.SerialPort]::GetPortNames() | Sort-Object
     foreach ($p in $ports) { [void]$cmbPort.Items.Add($p) }
     if ($Port -and ($ports -contains $Port)) {
@@ -786,6 +823,14 @@ function Get-FitMode {
 # display> 就回到固件默认档（2000000）。
 function Sync-BoardBaud {
     param([switch]$Quiet, [switch]$Force)
+
+    # USB 直连没有"板子波特率"这回事：CDC 的行编码参数被固件忽略，
+    # 发 LFB..Z 只会白改一遍 USART2（板子根本没在用），所以直接跳过。
+    $selPort = if ($cmbPort.SelectedItem) { [string]$cmbPort.SelectedItem } else { '' }
+    if (Test-UsbCdcPort $selPort) {
+        if (-not $Quiet) { Log 'USB CDC 直连：波特率参数无效，跳过切换' }
+        return $true
+    }
 
     $target = Get-BaudRate
     if (-not $Force -and $target -eq $script:boardBaud) { return $true }
@@ -1068,7 +1113,11 @@ function Start-ContinuousCapture {
         # 快路径：Bilinear 缩放 + 预览每 3 帧刷一次（实测墙钟 102 KB/s vs 链路 215 KB/s，差的就是这块）
         $script:fastGrab = $true
         $script:pvTick = 0
-        Log ("连续抓屏开始: ({0},{1}) {2}x{3} -> {4} @ {5}, 间隔 {6} ms" -f $rx, $ry, $rw, $rh, $portName, $baudRate, $gap)
+        $isUsb = Test-UsbCdcPort $portName
+        $linkBps = Get-LinkBytesPerSec $portName
+        Log ("连续抓屏开始: ({0},{1}) {2}x{3} -> {4} @ {5}{6}, 间隔 {7} ms, 限速 {8:N0} B/s" -f `
+            $rx, $ry, $rw, $rh, $portName, $baudRate,
+            $(if ($isUsb) { ' (USB CDC 直连)' } else { '' }), $gap, $linkBps)
 
         while ($script:playing -and -not $form.IsDisposed) {
             $tFrame = Get-Date
@@ -1076,7 +1125,7 @@ function Start-ContinuousCapture {
             # 不再限制连续抓屏的帧大小：限制会触发质量阶梯降质，表现为"连续发送时颜色被压平、
             # 整体偏蓝"。改为帧大小自由增长，用下面的 130 KB/s 限速控制节奏（代价是帧率自动下降）。
             # 不勾 = 完全不限制（帧多大都直接发，绝不降质）；勾上 = 10KB 预算，超了自动降质
-            $mb = if ($chkHalfRes.Checked) { [int]($script:cfg.SmallFrameBase * $baudRate / 2000000) } else { [int]::MaxValue }
+            $mb = if ($chkHalfRes.Checked) { [int]($script:cfg.SmallFrameBase * $linkBps / [double]$script:cfg.LinkBytesPerSec) } else { [int]::MaxValue }
             Grab-RegionAndSend -rx $rx -ry $ry -rw $rw -rh $rh -Quiet -AllowDuringPlay -NoLog -MaxBytes $mb
             # 只抓+编码
             if ($null -eq $script:frame) { break }
@@ -1104,10 +1153,10 @@ function Start-ContinuousCapture {
             $tLastSend = Get-Date
             $n++
             $sentBytes += $script:frame.Length
-            # 限速：链路实测约 150 KB/s，留余量按 130 KB/s 走。
-            # 不限速会把板子喂爆（12.4KB/帧 x 14fps = 174 KB/s，板子收不全 -> 卡在半帧，
+            # 限速：串口按实测 190 KB/s；USB 直连按 300 KB/s（板子 NAK 反压，不会再丢字节）。
+            # 不限速会把串口那条链路喂爆（12.4KB/帧 x 14fps = 174 KB/s，板子收不全 -> 卡在半帧，
             # 之后连静态图都会被吞掉，必须重进 display> 才能恢复）。
-            $needMs = ($script:frame.Length * 1000.0) / $script:cfg.LinkBytesPerSec
+            $needMs = ($script:frame.Length * 1000.0) / $linkBps
             $spentMs = ((Get-Date) - $tFrame).TotalMilliseconds
             $sleepMs = [int]($needMs - $spentMs)
             if ($sleepMs -gt 0) {
@@ -1123,8 +1172,9 @@ function Start-ContinuousCapture {
             }
             # 链路实测（板子回送）：老固件收不到遥测，这里会一直是 0/0
             if (((Get-Date) - $script:tlmLogT).TotalSeconds -ge 1) {
-                Log ("链路: 积压峰值 {0} B (RX 环 1536)，溢出累计 {1} B，限速 {2:N0} B/s" -f `
-                    $script:tlmPeak, $script:tlmOvf, $script:cfg.LinkBytesPerSec)
+                $ringB = if ($isUsb) { 768 } else { 1536 }
+                Log ("链路: 积压峰值 {0} B (RX 环 {1})，溢出累计 {2} B，限速 {3:N0} B/s" -f `
+                    $script:tlmPeak, $ringB, $script:tlmOvf, $linkBps)
                 $script:tlmLogT = Get-Date
                 $script:tlmPeak = 0
             }
@@ -1576,7 +1626,7 @@ function Open-Port {
 }
 
 function Send-Bytes {
-    param($sp, [byte[]]$bytes, [int]$baudRate, [switch]$NoDrain, [switch]$Cancellable)
+    param($sp, [byte[]]$bytes, [int]$baudRate, [switch]$NoDrain, [switch]$Cancellable, [int]$LinkBps = 0)
 
     # 用重叠 I/O（WriteAsync）发送，等待期间 DoEvents + Sleep(0) 让出时间片。
     # 同步 $sp.Write 会让 UI 线程卡在驱动调用里（实测单次最长 ~45ms），
@@ -1630,7 +1680,8 @@ function Send-Bytes {
     if ($Cancellable -and -not $script:playing) { return }
 
     if (-not $NoDrain) {
-        $tmp = $bytes.Length * 10.0 * 1000 / $baudRate
+        # USB 直连按实测字节率算排空时间；串口仍按 10 bit/字节 折算
+        $tmp = if ($LinkBps -gt 0) { $bytes.Length * 1000.0 / $LinkBps } else { $bytes.Length * 10.0 * 1000 / $baudRate }
         $waitMs = [int]$tmp + 900
         $t0 = Get-Date
         while (((Get-Date) - $t0).TotalMilliseconds -lt $waitMs) {
@@ -1727,19 +1778,25 @@ function Send-CurrentFrame {
             Log ("帧头: {0} -> v{1} mode={2} {3}x{4} {5} B {6}" -f `
                 (($script:frame[0..7] | ForEach-Object { $_.ToString('X2') }) -join ' '), $fv, $fm, $fw, $fh, $script:frame.Length, $info)
         }
+        # 安全帧大小按链路缩放：USB 直连比 2 Mbps 串口宽得多，20 KB 的基准不再适用
+        $isUsb = Test-UsbCdcPort $portName
+        $linkBps = Get-LinkBytesPerSec $portName
+        $limitWarn = [int]($script:cfg.SafeFrameBase * $linkBps / [double]$script:cfg.LinkBytesPerSec)
+        $tag = if ($isUsb) { ' (USB CDC 直连)' } else { '' }
         if ($script:hasSender -and -not $script:useLegacySend) {
             # 打包版：串口读写全在 C# 后台线程，UI 线程不碰端口
             if (-not [F103Port]::Start($portName, $baudRate, 1000)) {
                 throw ("打开串口失败: " + [F103Port]::LastError)
             }
-            Log ("发送 {0} 字节 -> {1} @ {2}" -f $script:frame.Length, $portName, $baudRate)
-        $limitWarn = [int]($script:cfg.SafeFrameBase * $baudRate / 2000000)
-        if ($script:frame.Length -gt $limitWarn) {
-            Log ("警告: 帧 {0} B 超过安全上限约 {1} B，板子可能收不全" -f $script:frame.Length, $limitWarn)
-        }
+            Log ("发送 {0} 字节 -> {1} @ {2}{3}" -f $script:frame.Length, $portName, $baudRate, $tag)
+            if ($script:frame.Length -gt $limitWarn) {
+                Log ("警告: 帧 {0} B 超过安全上限约 {1} B，板子可能收不全" -f $script:frame.Length, $limitWarn)
+            }
             $jag = New-Object 'byte[][]' 1
             $jag[0] = [byte[]]$script:frame
-            [F103Port]::Play($jag, 0, $false, [int]($baudRate * $script:cfg.DrainRatio))
+            # USB 直连不限速：CDC 的 NAK 反压保证不丢字节
+            $rateCap = if ($isUsb) { 0 } else { [int]($baudRate * $script:cfg.DrainRatio) }
+            [F103Port]::Play($jag, 0, $false, $rateCap)
             $t0 = Get-Date
             while (-not $form.IsDisposed -and [F103Port]::Playing -and
                    ((Get-Date) - $t0).TotalMilliseconds -lt $script:cfg.SendTimeoutMs) {
@@ -1754,12 +1811,11 @@ function Send-CurrentFrame {
             # 直接跑脚本（没有 F103Port）时的旧路径
             $sp = Open-Port $portName $baudRate
             $script:sp = $sp
-            Log ("发送 {0} 字节 -> {1} @ {2}" -f $script:frame.Length, $portName, $baudRate)
-        $limitWarn = [int]($script:cfg.SafeFrameBase * $baudRate / 2000000)
-        if ($script:frame.Length -gt $limitWarn) {
-            Log ("警告: 帧 {0} B 超过安全上限约 {1} B，板子可能收不全" -f $script:frame.Length, $limitWarn)
-        }
-            Send-Bytes -sp $sp -bytes $script:frame -baudRate $baudRate
+            Log ("发送 {0} 字节 -> {1} @ {2}{3}" -f $script:frame.Length, $portName, $baudRate, $tag)
+            if ($script:frame.Length -gt $limitWarn) {
+                Log ("警告: 帧 {0} B 超过安全上限约 {1} B，板子可能收不全" -f $script:frame.Length, $limitWarn)
+            }
+            Send-Bytes -sp $sp -bytes $script:frame -baudRate $baudRate -LinkBps $(if ($isUsb) { $linkBps } else { 0 })
             Log '发送完成'
         }
     } catch {
@@ -1821,14 +1877,22 @@ function Play-WithSender {
     $sumB = 0
     for ($k = 0; $k -lt $script:frameCount; $k++) { if ($jag[$k]) { $sumB += $jag[$k].Length } }
     $avgB = if ($script:frameCount -gt 0) { $sumB / $script:frameCount } else { 0 }
-    $wireMs = if ($baudRate -gt 0) { $avgB * 10.0 * 1000 / $baudRate } else { 0 }
+    $isUsb = Test-UsbCdcPort $portName
+    $linkBps = Get-LinkBytesPerSec $portName
+    $wireMs = if ($linkBps -gt 0) { $avgB * 1000.0 / $linkBps } else { 0 }
     $theoFps = if (($wireMs + $gap) -gt 0) { 1000.0 / ($wireMs + $gap) } else { 0 }
-    Log ("链路预算: 平均 {0:N0} B/帧, 线路 {1:N1} ms, 理论上限 ~{2:N1} fps @ {3}" -f $avgB, $wireMs, $theoFps, $baudRate)
+    Log ("链路预算: 平均 {0:N0} B/帧, 线路 {1:N1} ms, 理论上限 ~{2:N1} fps @ {3}{4}" -f `
+        $avgB, $wireMs, $theoFps, $baudRate, $(if ($isUsb) { ' (USB CDC 直连)' } else { '' }))
 
-    # 限速：实测整速推送会让板子 RX 溢出（花屏）。按波特率的 75% 给字节率上限，
-    # 让到达曲线平滑（老 UI 线程路径的自然节奏大约是 150 KB/s @ 2M）。
-    $rateCap = [int]($baudRate * $script:cfg.DrainRatio)
-    Log ("后台发送限速: {0:N0} B/s（约 {1:N1} KB/s）" -f $rateCap, ($rateCap / 1024.0))
+    # 限速：串口整速推送会让板子 RX 溢出（花屏），按波特率 * DrainRatio 给字节率上限；
+    # USB 直连下板子用 CDC NAK 反压，不会丢字节（实测积压 0 / 溢出 0），不需要限速，
+    # 限速反而把 300 KB/s 的链路压回 150 KB/s。rateCap = 0 表示整帧一次写出。
+    $rateCap = if ($isUsb) { 0 } else { [int]($baudRate * $script:cfg.DrainRatio) }
+    if ($isUsb) {
+        Log '后台发送: USB CDC 直连，不限速（板子 NAK 反压不丢字节）'
+    } else {
+        Log ("后台发送限速: {0:N0} B/s（约 {1:N1} KB/s）" -f $rateCap, ($rateCap / 1024.0))
+    }
     [F103Port]::Play($jag, $gap, $looping, $rateCap)
 
     $lastSent = -1
