@@ -1,5 +1,5 @@
 # Build dist\f103_tool.exe from tools\launcher\f103_tool.cs
-# ASCII only (no BOM needed).
+# ASCII only (keeps PowerShell 5.1 happy regardless of file encoding).
 #
 #   powershell -NoProfile -ExecutionPolicy Bypass -File tools\launcher\build.ps1
 #
@@ -18,7 +18,6 @@ $src = Join-Path $here 'f103_tool.cs'
 if (-not (Test-Path -LiteralPath $src)) { throw "missing source: $src" }
 
 # locate System.Management.Automation (PowerShell SDK).
-# classic path first, then the GAC (version folder varies per machine).
 $sma = 'C:\Windows\System32\WindowsPowerShell\v1.0\System.Management.Automation.dll'
 if (-not (Test-Path -LiteralPath $sma)) {
     $gac = 'C:\Windows\Microsoft.NET\assembly\GAC_MSIL\System.Management.Automation'
@@ -32,31 +31,32 @@ Write-Host ("PS SDK : {0}" -f $sma)
 $exe = Join-Path $OutDir 'f103_tool.exe'
 if (Test-Path -LiteralPath $exe) { Remove-Item -LiteralPath $exe -Force }
 
-# The frame encoder (LcdFrameEncoder) lives in img2lcd_gui.ps1 as a C# here-string.
-# Compile it INTO this exe so the packaged app never needs Add-Type at runtime
-# (runtime compilation was failing inside the hosted runspace for some users).
-# Extraction keeps a single source of truth: the .ps1 stays authoritative.
-$toolPs1 = Join-Path $root 'tools\img2lcd_gui.ps1'
-if (-not (Test-Path -LiteralPath $toolPs1)) { throw "missing $toolPs1" }
-$psText = [System.IO.File]::ReadAllText($toolPs1, [System.Text.Encoding]::UTF8)
+# The C# encoders live in tools\enc\*.cs (plain source files). Compile them into
+# the exe so the packaged app never needs Add-Type at runtime.
+$encSrcFile  = Join-Path $root 'tools\enc\encoder.cs'
+$encSrcFile2 = Join-Path $root 'tools\enc\adaptive.cs'
+foreach ($f in @($encSrcFile, $encSrcFile2)) {
+    if (-not (Test-Path -LiteralPath $f)) { throw "missing $f" }
+}
 
-$startMark = '$encSrc = @"'
-$iStart = $psText.IndexOf($startMark)
-if ($iStart -lt 0) { throw 'cannot find $encSrc here-string in img2lcd_gui.ps1' }
-$iStart = $iStart + $startMark.Length
-if ($psText.Substring($iStart, 2) -eq "`r`n") { $iStart += 2 } elseif ($psText[$iStart] -eq "`n") { $iStart += 1 }
-$iEnd = $psText.IndexOf('"@', $iStart)
-if ($iEnd -lt 0) { throw 'cannot find end of $encSrc here-string' }
-$encSrc = $psText.Substring($iStart, $iEnd - $iStart)
+function Get-CsBody {
+    param([string]$Path)
+    $text  = [System.IO.File]::ReadAllText($Path, [System.Text.Encoding]::UTF8)
+    $lines = $text -split "`r?`n"
+    # C# forbids using-directives after declarations; the launcher has its own.
+    return @($lines | Where-Object { $_ -notmatch '^\s*using\s+[\w\.]+\s*;\s*$' })
+}
 
-# C# forbids "using" directives after declarations, so fold them into the launcher's.
-$encLines = $encSrc -split "`r?`n"
-$encBody = @($encLines | Where-Object { $_ -notmatch '^\s*using\s+[\w\.]+\s*;\s*$' })
-Write-Host ("encoder: extracted {0} lines from img2lcd_gui.ps1" -f $encBody.Count)
+$encBody  = Get-CsBody -Path $encSrcFile
+Write-Host ("encoder1: {0} lines from enc\encoder.cs" -f $encBody.Count)
+$encBody2 = Get-CsBody -Path $encSrcFile2
+Write-Host ("encoder2: {0} lines from enc\adaptive.cs" -f $encBody2.Count)
 
 $launcher = Get-Content -LiteralPath $src -Raw -Encoding ASCII
-$combined = $launcher + "`r`n`r`n// ---- LcdFrameEncoder, extracted from tools/img2lcd_gui.ps1 at build time ----`r`n" +
-            ($encBody -join "`r`n") + "`r`n"
+$combined = $launcher + "`r`n`r`n// ---- LcdFrameEncoder (tools/enc/encoder.cs) ----`r`n" +
+            ($encBody -join "`r`n") + "`r`n" +
+            "`r`n// ---- LcdAdaptiveEncoder (tools/enc/adaptive.cs) ----`r`n" +
+            ($encBody2 -join "`r`n") + "`r`n"
 
 $refs = @(
     'System.dll',
@@ -91,3 +91,9 @@ Write-Host ''
 Write-Host 'package contents:'
 Get-ChildItem -LiteralPath $OutDir | Select-Object Name, Length |
     Format-Table -AutoSize | Out-String | Write-Host
+
+$encDir = Join-Path $root 'tools\enc'
+if (Test-Path -LiteralPath $encDir) {
+    Copy-Item -LiteralPath $encDir -Destination (Join-Path $OutDir 'enc') -Recurse -Force
+    Write-Host ("copied : enc\ (C# sources for dev mode)")
+}

@@ -1,0 +1,169 @@
+﻿# 项目约定与踩坑记录（改代码前必读）
+
+> 本文件里的每条规则都对应一次真实事故。改固件或工具前先读一遍，
+> 尤其是最后的「不要再犯」清单。
+
+## 一、串口协议（`L F <ver> ...`）
+
+| ver | 含义 | 说明 |
+|---|---|---|
+| `'1'` | v1 RGB565 整帧 | 单张图；收到即 `hold_forever = 1` |
+| `'2'` | v2 RGB332 整帧 | `mode`：0=raw，1=RLE；动图/抓屏用 |
+| `'3'` | 同 `'2'`，但**保持显示** | 单帧静态图，豁免空闲恢复；工具在连续抓屏首帧会把 `'2'` 改成 `'3'` |
+| `'4'` | 图块增量 | 头：`color, tile_cnt, len_lo, len_hi, seq`；每块：`tx, ty, enc, len_lo, len_hi, payload` |
+
+`'4'` 帧的 `color` 字节：**bit0 = 颜色**（0=RGB332，1=RGB565），**bit7 = 静态标记**
+（单张图片，板子 `hold_forever=1`，不被空闲清屏；连续抓屏不带这一位）。
+
+**硬性要求**：新增版本字节前，必须同时 grep 两端确认没被占用：
+
+```
+grep "frame\[2\]" tools/img2lcd_gui.ps1
+grep "hdr\[2\] ==" Core/Src/display_mode.c
+```
+
+图块曾经错误地占用了 `'3'`，导致连续抓屏第一帧（会被改成 `'3'`）被当成图块解析，板子直接乱套。
+
+## 二、硬件事实（不要再试错）
+
+- **STM32F103 的 USART 没有 OVER8**：CR1 bit15 是保留位，只有 16 倍过采样。
+  USART2（APB1 = 36 MHz）上限 = 36 / 16 = **2.25 Mbps**。
+- 2 Mbps 是两端都整除的最佳档（固件 BRR=18，探针 BRR=42）。
+- 按 F4 的 OVER8 写 BRR 会让**所有档位速率减半**，连 2M 都不通。
+- 探针（STM32F411 free-dap）的 UART 桥在 **USART2 = PA2/PA3**；
+  PA9 是 `OTG_FS_VBUS`，且有 BSP 代码会把它改回输入，不要拿来当 UART。
+
+## 三、模式退出逻辑（display / motor / servo 必须一致）
+
+退出一个"功能模式"时，只恢复屏幕和串口是不够的，必须像 motor 那样：
+
+```c
+tag_reset();          // 清模式标签
+mask = 0;             // 回到根菜单
+cmd_tag = 0;
+cmd_level = 0;
+last_position = (int16_t)(__HAL_TIM_GET_COUNTER(&htim1) / 3);  // 编码器基准
+last_rotate_time = HAL_GetTick();
+timer_active = 0;
+while (KEY 仍按下) HAL_Delay(10);   // 等松手
+```
+
+只做屏幕恢复、不做 `mask/cmd_tag/cmd_level` 清零的症状：
+**退出后旋钮/按键像空转，必须重启才能用。**
+
+`Display_Exit()` 里还要做到：
+
+- 有上限地等 SPI：`while (!spi_ready() && ++guard < 2000000u) {}`（无上限会死机）；
+- 清 `tile_* / streaming / rle_state / left_bytes / hold_forever / at_default` 等半截状态；
+- 排空 USART 残留字节并清 NE/FE/ORE；
+- 最后才 `uart_set_baud(115200)`（顺序：先停 DMA，再改波特率）。
+
+## 四、工具端（PowerShell）
+
+- `tools/img2lcd_gui.ps1` 是 **UTF-8 带 BOM**。
+  编辑时不能丢 BOM，否则 PowerShell 5.1 按 ANSI 解析：中文变乱码、脚本报语法错。
+- `tools/launcher/build.ps1` 必须保持**纯 ASCII**。
+- **0 字节 ≠ 失败**：图块模式下"画面没变"会返回空数组。调用方必须写成
+
+  ```powershell
+  if ($null -eq $script:frame) { break }                    # 真没抓到
+  if ($script:frame.Length -eq 0) { Start-Sleep -Milliseconds 5; continue }  # 没变化
+  ```
+
+  把空数组当"抓帧失败"会导致连续抓屏自己退出。
+- **空数组返回会被吞**：PowerShell 里 `return $arr`（空数组）等于"没有输出"，
+  调用方拿到的是 `$null`。函数要返回可能为空的数组时必须写 `return ,($arr)`，
+  否则调用方的 `if ($null -eq $x)` 会把"画面没变化"误判成抓帧失败。
+- **C# 编码器已独立成文件**：`tools/enc/encoder.cs`、`tools/enc/adaptive.cs`。
+  `img2lcd_gui.ps1` 启动时用 `Get-Content -Raw` 读它们（只在 `powershell -File` 直接跑时用，
+  打包版 exe 已在编译期把类型编进去）；`build.ps1` 也直接读这两个文件。
+  **改编码器就改 .cs，不要再往 .ps1 里塞 here-string。**
+- **可调参数集中在 `$script:cfg`**（链路速率、安全帧大小、发送超时、排空比例），
+  不要再往代码里写 130000 / 20000 / 0.075 这类数字。
+- 打包前先关掉正在运行的 `dist\f103_tool.exe`，否则 exe 被占用无法替换。
+
+## 五、验证方法（改完必须跑）
+
+- **编码器**：从 `.ps1` 抽出 C# → `Add-Type` → 用合成的 128×160 BGRA 调 `Build`，
+  逐字节检查帧头、图块头、总长度、颜色标志位。
+- **固件**：`Debug` 目录 `make -j8 all` → `arm-none-eabi-objcopy -O binary` →
+  `py -m pyocd load -t stm32f103c8 -f 1M Debug\f103.bin`；
+  烧完读回 `0x08000000`，首字应为 `0x20005000`（初始 SP）。
+- **协议/帧率**：`tools\tile_test.ps1`（v4 图块）。
+
+## 六、不要再犯
+
+1. 复用版本字节（`'3'` 被图块抢走 → 静态图失效、连续抓屏全乱）。
+2. 给 F103 加 OVER8（所有档位减半，2M 也不通）。
+3. 把"无变化"当"失败"（连续抓屏自己退出）。
+4. 模式退出不重置 `mask/cmd_tag/cmd_level`（退出后不能继续输入）。
+5. `while (!spi_ready())` 不设上限（退出时可能死机）。
+6. 改 `.ps1` 丢掉 UTF-8 BOM（中文全乱、语法报错）。
+7. 用打包版测试新功能（`dist\f103_tool.exe` 里是编译期快照，必须重新打包）。
+8. 没确认外设/位/引脚是否存在就写驱动（F1 没有 OVER8；PA9 是 VBUS；PA13/PA14 是 SWD）。
+
+## 七、栈只有 1.5 KB：禁止大局部数组
+
+链接脚本 _Min_Stack_Size = 0x400，加上未使用的 heap 也只有约 1.5 KB。
+
+LCD_Clear() 原来用 `uint8_t d[X_MAX_PIXEL*8*2]`（2048 B）的栈数组，
+每次清屏都会把栈压进 .bss，踩掉 newlib 的 `__sf`（stdio 文件表）。
+症状：**界面的框能画出来，但所有文字消失**（文字要经 sprintf/snprintf 排版）。
+已改成 256 B 分块写。
+
+同类地雷（**2026-11-18 已全部清理**：`LCD_ReadLine`/`LCD_ShowString_DMA`/`LCD_ShowStringBG_DMA` 已删除，
+`LCD_Bench` 收进 `#if LCD_BENCH`；再次新增类似函数时按分块处理，不要用 static 顶——RAM 很紧）：
+
+当时清理掉的两处（留档，别再加回来）：
+
+- `LCD_ReadLine()`：`uint8_t buf[h*X_MAX_PIXEL*3]`，最大 4,608 B
+- `LCD_ShowString_DMA()`：`uint8_t lcd_buffer[2048]`（把栈数组交给 DMA 后立刻返回，本身就是错的）
+
+规则：**局部数组不超过 256 B**；需要整屏缓冲就分块写。
+"画面正常但没有文字"优先怀疑栈溢出踩了 stdio。
+
+## 八、其它已踩过的坑
+
+1. **`Send-CurrentFrame` 的尺寸校验不能套在 `'4'` 图块帧上**。
+   图块帧第 4~7 字节是 图块数/长度/序号，按宽高解析会得到 76x60160 这种值，
+   直接触发"拒绝发送"。校验写成 `if ($fv -ne '4' -and (尺寸不符))`。
+
+2. **单张图片三种协议的"保持"标记各不相同**：
+   - RGB332 整帧：工具把 `'2'` 改成 `'3'`（固件 `hold_forever=1`）
+   - 真彩色 v1：固件本来就对 `'1'` 置 `hold_forever=1`，工具不用改
+   - 图块 `'4'`：工具把 color 字节 bit7 置 1，固件解析时 `hdr[3] & 0x01` 取颜色、
+     `hdr[3] & 0x80` 取保持
+
+3. **pyOCD 偶发 `SWD/JTAG communication failure (No ACK)`**：重试一次即可，
+   不要据此判断板子坏了（本次就是重试后正常，读回 `0x20005000`）。
+
+4. **改 C 文件不要用 `IndexOf("\r\n}")` 找函数结尾**：函数体内有缩进的 `}` 会提前命中，
+   曾把 `Display_Poll` 整个删掉（文件从 1140 行变 873 行）。要么按行号 + 括号匹配，
+   要么用唯一的小片段替换。
+
+5. **`LCD_ShowString_DMA` 把栈数组交给 DMA 后立刻返回**：即使不溢出，
+   DMA 读到的是函数返回后的栈内容。改成分块/静态缓冲后才是安全的。
+
+## 九、动手前先确认"这个外设真的存在"
+
+写任何外设代码前，按下面四步确认，缺一不可：
+
+1. **型号 / 参考手册**：这个外设、这个寄存器位真的存在吗？
+   - 例：STM32F103 的 USART **没有 OVER8**（CR1 bit15 是保留位），只有 16 倍过采样，
+     上限 = fPCLK/16（USART2 在 APB1=36 MHz，最大 2.25 Mbps）。
+     按 F4 的经验写 OVER8，会把所有档位的实际速率减半，连 2M 都不通。
+
+2. **头文件 / 宏**：HAL 或 CMSIS 头里有没有对应宏？没有就别硬写魔数位，
+   先翻手册确认位定义再写。
+   - 例：F1 的 HAL 头里没有 `USART_CR1_OVER8`，当时硬写 `(1<<15)` 就是没查。
+
+3. **引脚复用**：这个脚是不是已经被别的功能占了？先看 `board.h`、`*_MspInit()`、
+   CubeMX 的 GPIO 配置，再决定用哪个脚。
+   - 例：探针的 PA9 是 `OTG_FS_VBUS`，BSP 会把它重新配成输入；PA13/PA14 是 SWD。
+
+4. **时钟可达性**：外设挂在哪条总线、PCLK 多少、分频后能不能到目标值。
+   - 例：USART2 在 APB1(36 MHz)，16 倍过采样上限 2.25 Mbps，3 Mbps 在 F103 上不可能。
+
+**验证手段**：写完先读回寄存器确认（CR1/BRR/CR3/GPIOx->MODER 等），
+不要只看代码"应该生效"。本次探针串口完全没数据，就是 `HAL_UART_Init` 那段块没执行，
+读回 CR1 才发现 TE/RE 根本没置位。

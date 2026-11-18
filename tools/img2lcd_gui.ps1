@@ -20,14 +20,24 @@ $script:shotLevels = $null
 $script:encSig = ''   # 播放预编码时的色彩参数签名
 $script:shotLevels = $null   # 上次抓屏选定的量化级别（锁存，避免色调跳动）
 $script:lowResW = 0
+$script:useNewEnc = $false   # 自适应色深 / v4 图块编码器开关（界面复选框控制）
 [System.Windows.Forms.Application]::EnableVisualStyles()
 
 # ---- 会话日志（文件 + 界面）----
 # 卡死时窗口可能不响应，但文件里的最后几行能告诉我们卡在哪一步
-$script:guiBuild = '2026-11-20d'
+$script:guiBuild = '2026-11-18-v4'
 # 工具自身所在目录：直接用 powershell -File 跑时有 $PSScriptRoot；
 # 被打包程序托管运行（PowerShell SDK runspace）时 $PSScriptRoot 可能为空，退回当前目录。
 $script:toolDir = if ($PSScriptRoot) { $PSScriptRoot } else { (Get-Location).Path }
+
+# ---- 可调参数集中管理（改这里，别散落在各处）----
+$script:cfg = @{
+    LinkBytesPerSec = 130000    # 实测链路约 150 KB/s，限速按 130 留余量
+    SafeFrameBase   = 20000     # 2 Mbps 下的"安全帧大小"基准
+    SmallFrameBase  = 10000     # 勾"限制帧大小"时的 2 Mbps 预算
+    SendTimeoutMs   = 5000      # 一次发送最长等待
+    DrainRatio      = 0.075     # 发完按波特率留的排空时间比例
+}
 $script:logFile  = Join-Path $script:toolDir 'img2lcd_gui.log'
 try {
     if ((Test-Path -LiteralPath $script:logFile) -and
@@ -59,185 +69,17 @@ try {
 })
 
 # 帧编码器：RGB332 / RLE / v1 RGB565，C# 编译执行，避免 PowerShell 逐像素太慢
-$encSrc = @"
-using System;
-using System.Collections.Generic;
+# C# 编码器源码独立在 tools\enc\encoder.cs；打包版 exe 已把类型编进去，
+# 这段只在 powershell -File 直接跑脚本时用到。
+$encSrc = Get-Content -LiteralPath (Join-Path $script:toolDir 'enc\encoder.cs') -Raw -Encoding UTF8
 
-public static class LcdFrameEncoder
-{
-    // mode: 0=raw332, 1=rle332, 2=v1 RGB565
-    // 抖动开关：量化前给每个通道加一点 4x4 Bayer 偏移，减轻 RGB332 的色阶断层。
-    // 由界面上的"抖动(提画质)"勾选框设置；代价是相邻像素变化 -> 帧会略变大。
-    public static bool Dither = false;
-    // 真彩色开关：true 时输出 v1 协议（'L','F','1','M' + w,h + RGB565 大端，2 字节/像素）。
-    // 帧大小约为 RGB332 的 2~3 倍，只适合单张图或很慢的连续画面。
-    public static bool V1 = false;
+# ---------------------------------------------------------------------------
+# 可选编码器：v4 图块增量 + 自适应色深。
+# 只有界面勾选「自适应色深」或「v4 图块增量」时才会用到；不勾选时行为与原版完全一致。
+# ---------------------------------------------------------------------------
+# 自适应/图块编码器：同样读文件
+$encSrc2 = Get-Content -LiteralPath (Join-Path $script:toolDir 'enc\adaptive.cs') -Raw -Encoding UTF8
 
-    private static readonly int[] BAYER4 = new int[16] {
-         0,  8,  2, 10,
-        12,  4, 14,  6,
-         3, 11,  1,  9,
-        15,  7, 13,  5
-    };
-
-    public static byte[] Build(byte[] bgra, int w, int h, int stride, bool compress,
-                               double rGain, double bGain)
-    {
-        return Build(bgra, w, h, stride, compress, rGain, bGain, 0);
-    }
-
-    // levels > 1 : 先把每个通道量化到 levels 级再打包 RGB332。
-    // 屏幕截图这类内容色阶多、RLE 压不动，量化后相邻色被合并，run 变长、帧变小
-    // （实测全屏 5194B -> 3278B，省 37%）。
-    public static byte[] Build(byte[] bgra, int w, int h, int stride, bool compress,
-                               double rGain, double bGain, int levels)
-    {
-        return Build(bgra, w, h, stride, compress, rGain, bGain, levels, 1.0, 0);
-    }
-
-    // gamma=1.0 且 bright=0 时与上面的 8 参数版本完全等价。
-    // gamma>1 提亮中间调（补偿面板偏暗），bright 是线性偏移；用 256 项查表，避免逐像素 Math.Pow。
-    public static byte[] Build(byte[] bgra, int w, int h, int stride, bool compress,
-                               double rGain, double bGain, int levels, double gamma, int bright)
-    {
-        byte[] lut = new byte[256];
-        {
-            double g_ = (gamma > 0.05) ? gamma : 1.0;
-            double inv = 1.0 / g_;
-            for (int k = 0; k < 256; k++)
-            {
-                double v = (g_ == 1.0) ? k : 255.0 * System.Math.Pow(k / 255.0, inv);
-                v += bright;
-                if (v > 255.0) { v = 255.0; }
-                if (v < 0.0) { v = 0.0; }
-                lut[k] = (byte)(v + 0.5);
-            }
-        }
-        if (V1)
-        {
-            // ---- v1 RGB565 输出 ----
-            byte[] p2 = new byte[w * h * 2];
-            int o = 0;
-            for (int y2 = 0; y2 < h; y2++)
-            {
-                int bi = y2 * stride;
-                for (int x2 = 0; x2 < w; x2++)
-                {
-                    int ii = bi + x2 * 4;
-                    int bb2 = bgra[ii], gg2 = bgra[ii + 1], rr2 = bgra[ii + 2];
-                    int r3 = (int)(rr2 * rGain); if (r3 > 255) r3 = 255; else if (r3 < 0) r3 = 0;
-                    int b3 = (int)(bb2 * bGain); if (b3 > 255) b3 = 255; else if (b3 < 0) b3 = 0;
-                    r3 = lut[r3]; gg2 = lut[gg2]; b3 = lut[b3];
-                    int c5 = ((r3 >> 3) << 11) | ((gg2 >> 2) << 5) | (b3 >> 3);
-                    p2[o] = (byte)(c5 >> 8);
-                    p2[o + 1] = (byte)c5;
-                    o += 2;
-                }
-            }
-            byte[] f2 = new byte[8 + p2.Length];
-            f2[0] = (byte)'L'; f2[1] = (byte)'F'; f2[2] = (byte)'1'; f2[3] = (byte)'M';
-            f2[4] = (byte)(w & 0xFF); f2[5] = (byte)(w >> 8);
-            f2[6] = (byte)(h & 0xFF); f2[7] = (byte)(h >> 8);
-            System.Array.Copy(p2, 0, f2, 8, p2.Length);
-            return f2;
-        }
-
-        double step = levels > 1 ? 255.0 / (levels - 1) : 0.0;
-        byte[] px = new byte[w * h];
-        for (int y = 0; y < h; y++)
-        {
-            int baseI = y * stride;
-            for (int x = 0; x < w; x++)
-            {
-                int i = baseI + x * 4;
-                byte b = bgra[i];
-                byte g = bgra[i + 1];
-                byte r = bgra[i + 2];
-                // 色彩补偿：面板偏冷时把 R 拉高、B 压低（系数由界面给，1.0 = 不补偿）
-                int rr = (int)(r * rGain); if (rr > 255) rr = 255; else if (rr < 0) rr = 0;
-                int bb = (int)(b * bGain); if (bb > 255) bb = 255; else if (bb < 0) bb = 0;
-                // gamma / 亮度校正（查表）
-                rr = lut[rr];
-                bb = lut[bb];
-                int gg = lut[g];
-                if (levels > 1)
-                {
-                    rr = (int)(System.Math.Round(rr / step) * step);
-                    gg = (int)(System.Math.Round(gg / step) * step);
-                    bb = (int)(System.Math.Round(bb / step) * step);
-                    if (rr > 255) rr = 255; if (gg > 255) gg = 255; if (bb > 255) bb = 255;
-                }
-                if (Dither) {
-                    int dv = BAYER4[((y & 3) << 2) | (x & 3)] - 8;   // -8..7
-                    rr += dv; gg += dv; bb += (dv << 1);
-                    if (rr < 0) rr = 0; else if (rr > 255) rr = 255;
-                    if (gg < 0) gg = 0; else if (gg > 255) gg = 255;
-                    if (bb < 0) bb = 0; else if (bb > 255) bb = 255;
-                }
-                px[y * w + x] = (byte)(((rr >> 5) << 5) | ((gg >> 5) << 2) | (bb >> 6));
-            }
-        }
-
-        byte[] payload;
-        int mode;
-
-        if (compress)
-        {
-            List<byte> rle = new List<byte>(w * h);
-            int i = 0;
-            while (i < px.Length)
-            {
-                byte c = px[i];
-                int run = 1;
-                while (i + run < px.Length && px[i + run] == c && run < 255) run++;
-                rle.Add((byte)run);
-                rle.Add(c);
-                i += run;
-            }
-            if (rle.Count < px.Length) { payload = rle.ToArray(); mode = 1; }
-            else { payload = px; mode = 0; }
-        }
-        else
-        {
-            payload = new byte[w * h * 2];
-            for (int i = 0; i < px.Length; i++)
-            {
-                byte c = px[i];
-                int r3 = (c >> 5) & 7;
-                int g3 = (c >> 2) & 7;
-                int b2 = c & 3;
-                int r5 = (r3 << 2) | (r3 >> 1);
-                int g6 = (g3 << 3) | g3;
-                int b5 = (b2 << 3) | (b2 << 1) | (b2 >> 1);
-                int v = (r5 << 11) | (g6 << 5) | b5;
-                payload[i * 2] = (byte)(v >> 8);
-                payload[i * 2 + 1] = (byte)v;
-            }
-            mode = 2;
-        }
-
-        byte[] frame = new byte[8 + payload.Length];
-        frame[0] = (byte)'L';
-        frame[1] = (byte)'F';
-        if (mode == 2)
-        {
-            frame[2] = (byte)'1';
-            frame[3] = (byte)'M';
-        }
-        else
-        {
-            frame[2] = (byte)'2';
-            frame[3] = (byte)mode;
-        }
-        frame[4] = (byte)(w & 0xFF);
-        frame[5] = (byte)((w >> 8) & 0xFF);
-        frame[6] = (byte)(h & 0xFF);
-        frame[7] = (byte)((h >> 8) & 0xFF);
-        Buffer.BlockCopy(payload, 0, frame, 8, payload.Length);
-        return frame;
-    }
-}
-"@
 if (-not ('LcdFrameEncoder' -as [type])) {
     # 打包版（dist\f103_tool.exe）已经把编码器编进 exe，这里通常不会执行；
     # 直接用 powershell 跑脚本时才会走 Add-Type。失败时一定要留痕，
@@ -255,6 +97,17 @@ if (-not ('LcdFrameEncoder' -as [type])) {
         try { [System.IO.File]::AppendAllText($script:logFile, ("[{0}] {1}`r`n" -f (Get-Date -Format 'HH:mm:ss'), $encErr2)) } catch { }
         Write-Host $encErr2
     }
+}
+
+# 可选编码器（自适应色深 / v4 图块）。编译失败不影响原路径。
+try {
+    if (-not ('LcdAdaptiveEncoder' -as [type])) {
+        Add-Type -TypeDefinition $encSrc2 -Language CSharp -ErrorAction Stop
+    }
+} catch {
+    $encErr3 = '自适应编码器编译失败(Add-Type): ' + $_.Exception.Message
+    try { [System.IO.File]::AppendAllText($script:logFile, ("[{0}] {1}`r`n" -f (Get-Date -Format 'HH:mm:ss'), $encErr3)) } catch { }
+    Write-Host $encErr3
 }
 
 $W = 128
@@ -360,7 +213,13 @@ function Get-FrameBytes {
         $stride = $rowBytes
     }
 
-    return [LcdFrameEncoder]::Build($raw, $W, $H, $stride, $compress, $rGain, $bGain, $levels, $gamma, $bright)
+    if ($script:useNewEnc -and ('LcdAdaptiveEncoder' -as [type])) {
+        [LcdAdaptiveEncoder]::Dither = [bool]($chkDither -and $chkDither.Checked)
+        # 逗号包一层：Build 可能返回空数组（画面没变），直接 return 会被展开成 $null
+        return ,([LcdAdaptiveEncoder]::Build($raw, $W, $H, $stride, $rGain, $bGain, $levels, $gamma, $bright))
+    }
+
+    return ,([LcdFrameEncoder]::Build($raw, $W, $H, $stride, $compress, $rGain, $bGain, $levels, $gamma, $bright))
 }
 
 function New-PreviewBitmap {
@@ -581,6 +440,37 @@ $chkDither.Add_CheckedChanged({
 })
 $chkTrueColor.Add_CheckedChanged({
     if ('LcdFrameEncoder' -as [type]) { [LcdFrameEncoder]::V1 = [bool]$chkTrueColor.Checked }
+    if (-not $script:playing -and $script:srcImg) { Show-FrameAt 0 }
+})
+
+$chkAuto = New-Object System.Windows.Forms.CheckBox
+$chkAuto.Text = '自适应色深（变化小用RGB565，变化大用RGB332）'
+$chkAuto.Location = New-Object System.Drawing.Point(6, 254)
+$chkAuto.Size = New-Object System.Drawing.Size(254, 20)
+$chkAuto.Checked = $false
+$grpColor.Controls.Add($chkAuto)
+
+$chkTile = New-Object System.Windows.Forms.CheckBox
+$chkTile.Text = 'v4 图块增量（只传变化的 16x16 块，最快）'
+$chkTile.Location = New-Object System.Drawing.Point(6, 278)
+$chkTile.Size = New-Object System.Drawing.Size(254, 20)
+$chkTile.Checked = $false
+$grpColor.Controls.Add($chkTile)
+
+$chkAuto.Add_CheckedChanged({
+    if ('LcdAdaptiveEncoder' -as [type]) {
+        [LcdAdaptiveEncoder]::Auto = [bool]$chkAuto.Checked
+        [LcdAdaptiveEncoder]::Reset()
+    }
+    $script:useNewEnc = [bool]($chkAuto.Checked -or $chkTile.Checked)
+    if (-not $script:playing -and $script:srcImg) { Show-FrameAt 0 }
+})
+$chkTile.Add_CheckedChanged({
+    if ('LcdAdaptiveEncoder' -as [type]) {
+        [LcdAdaptiveEncoder]::Tile = [bool]$chkTile.Checked
+        [LcdAdaptiveEncoder]::Reset()
+    }
+    $script:useNewEnc = [bool]($chkAuto.Checked -or $chkTile.Checked)
     if (-not $script:playing -and $script:srcImg) { Show-FrameAt 0 }
 })
 $chkHalfRes.Add_CheckedChanged({
@@ -1129,10 +1019,11 @@ function Start-ContinuousCapture {
             # 不再限制连续抓屏的帧大小：限制会触发质量阶梯降质，表现为"连续发送时颜色被压平、
             # 整体偏蓝"。改为帧大小自由增长，用下面的 130 KB/s 限速控制节奏（代价是帧率自动下降）。
             # 不勾 = 完全不限制（帧多大都直接发，绝不降质）；勾上 = 10KB 预算，超了自动降质
-            $mb = if ($chkHalfRes.Checked) { [int](10000 * $baudRate / 2000000) } else { [int]::MaxValue }
+            $mb = if ($chkHalfRes.Checked) { [int]($script:cfg.SmallFrameBase * $baudRate / 2000000) } else { [int]::MaxValue }
             Grab-RegionAndSend -rx $rx -ry $ry -rw $rw -rh $rh -Quiet -AllowDuringPlay -NoLog -MaxBytes $mb
             # 只抓+编码
-            if (-not $script:frame) { break }
+            if ($null -eq $script:frame) { break }
+            if ($script:frame.Length -eq 0) { Start-Sleep -Milliseconds 5; continue }   # v4 图块：画面没变，跳过这一帧
             try {
                 Send-Bytes -sp $sp -bytes $script:frame -baudRate $baudRate -NoDrain
             } catch {
@@ -1143,7 +1034,7 @@ function Start-ContinuousCapture {
             # 限速：链路实测约 150 KB/s，留余量按 130 KB/s 走。
             # 不限速会把板子喂爆（12.4KB/帧 x 14fps = 174 KB/s，板子收不全 -> 卡在半帧，
             # 之后连静态图都会被吞掉，必须重进 display> 才能恢复）。
-            $needMs = ($script:frame.Length * 1000.0) / 130000.0
+            $needMs = ($script:frame.Length * 1000.0) / $script:cfg.LinkBytesPerSec
             $spentMs = ((Get-Date) - $tFrame).TotalMilliseconds
             $sleepMs = [int]($needMs - $spentMs)
             if ($sleepMs -gt 0) {
@@ -1695,6 +1586,18 @@ function Send-CurrentFrame {
     param([switch]$Force)
 
     if (-not $script:frame) { return }
+
+    # 单帧图片：把 2(RGB332) 改成 3（静态图标记），板子 hold_forever=1，
+    # 不会在 5 秒空闲后被清成默认提示画面。真彩色 v1 帧固件里本来就 hold，
+    # 连续抓屏的第一帧由 Start-ContinuousCapture 自己处理，这里只管单发图片。
+    if ($script:frame.Length -ge 4 -and [char]$script:frame[2] -eq '2' -and -not $script:playing) {
+        $script:frame[2] = [byte][char]'3'
+    }
+
+    # 图块帧（'4'）单发时用 color 字节 bit7 打"静态"标记：板子保持画面，不被空闲清屏。
+    if ($script:frame.Length -ge 4 -and [char]$script:frame[2] -eq '4' -and -not $script:playing) {
+        $script:frame[3] = [byte]($script:frame[3] -bor 0x80)
+    }
     if (-not $cmbPort.SelectedItem) {
         Log '提示: 请选择串口'; return
     }
@@ -1712,7 +1615,8 @@ function Send-CurrentFrame {
             $fw = [int]$script:frame[4] -bor ([int]$script:frame[5] -shl 8)
             $fh = [int]$script:frame[6] -bor ([int]$script:frame[7] -shl 8)
             # 保险：帧头尺寸必须等于面板尺寸，否则固件会整帧丢弃（曾因参数名覆盖 $W/$H 踩过）
-            if (($fw -ne $W) -or ($fh -ne $H)) {
+            # 例外：'4' 图块帧的第 4~7 字节是 图块数/长度/序号，不是宽高，不能按整帧校验。
+            if ($fv -ne '4' -and (($fw -ne $W) -or ($fh -ne $H))) {
                 Log ("拒绝发送: 帧头尺寸 {0}x{1} 与面板 {2}x{3} 不符（固件会丢弃整帧）" -f $fw, $fh, $W, $H)
                 return
             }
@@ -1735,16 +1639,16 @@ function Send-CurrentFrame {
                 throw ("打开串口失败: " + [F103Port]::LastError)
             }
             Log ("发送 {0} 字节 -> {1} @ {2}" -f $script:frame.Length, $portName, $baudRate)
-        $limitWarn = [int](20000 * $baudRate / 2000000)
+        $limitWarn = [int]($script:cfg.SafeFrameBase * $baudRate / 2000000)
         if ($script:frame.Length -gt $limitWarn) {
             Log ("警告: 帧 {0} B 超过安全上限约 {1} B，板子可能收不全" -f $script:frame.Length, $limitWarn)
         }
             $jag = New-Object 'byte[][]' 1
             $jag[0] = [byte[]]$script:frame
-            [F103Port]::Play($jag, 0, $false, [int]($baudRate * 0.075))
+            [F103Port]::Play($jag, 0, $false, [int]($baudRate * $script:cfg.DrainRatio))
             $t0 = Get-Date
             while (-not $form.IsDisposed -and [F103Port]::Playing -and
-                   ((Get-Date) - $t0).TotalMilliseconds -lt 5000) {
+                   ((Get-Date) - $t0).TotalMilliseconds -lt $script:cfg.SendTimeoutMs) {
                 [System.Windows.Forms.Application]::DoEvents()
                 Start-Sleep -Milliseconds 5
             }
@@ -1757,7 +1661,7 @@ function Send-CurrentFrame {
             $sp = Open-Port $portName $baudRate
             $script:sp = $sp
             Log ("发送 {0} 字节 -> {1} @ {2}" -f $script:frame.Length, $portName, $baudRate)
-        $limitWarn = [int](20000 * $baudRate / 2000000)
+        $limitWarn = [int]($script:cfg.SafeFrameBase * $baudRate / 2000000)
         if ($script:frame.Length -gt $limitWarn) {
             Log ("警告: 帧 {0} B 超过安全上限约 {1} B，板子可能收不全" -f $script:frame.Length, $limitWarn)
         }
@@ -1829,7 +1733,7 @@ function Play-WithSender {
 
     # 限速：实测整速推送会让板子 RX 溢出（花屏）。按波特率的 75% 给字节率上限，
     # 让到达曲线平滑（老 UI 线程路径的自然节奏大约是 150 KB/s @ 2M）。
-    $rateCap = [int]($baudRate * 0.075)
+    $rateCap = [int]($baudRate * $script:cfg.DrainRatio)
     Log ("后台发送限速: {0:N0} B/s（约 {1:N1} KB/s）" -f $rateCap, ($rateCap / 1024.0))
     [F103Port]::Play($jag, $gap, $looping, $rateCap)
 

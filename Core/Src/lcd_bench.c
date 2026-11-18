@@ -9,6 +9,8 @@
  */
 
 #include "lcd_bench.h"
+
+#if LCD_BENCH
 #include "LCD.h"
 #include "printf.h"
 #include "cursor.h"
@@ -130,3 +132,5 @@ void LCD_Bench(void)
 
     bench_send("=== bench done ===\r\n");
 }
+
+#endif /* LCD_BENCH */
