@@ -1007,6 +1007,7 @@ function Start-ContinuousCapture {
     $sp = $null
     $n = 0
     $tStart = Get-Date
+    $tLastSend = Get-Date        # 增量传输保活用：上次真正发数据的时刻
     $tLog = Get-Date
     try {
         # 连续抓屏不再自动最小化：否则够不着画质/色彩控件；需要干净画面就把窗口挪出框选范围
@@ -1023,13 +1024,26 @@ function Start-ContinuousCapture {
             Grab-RegionAndSend -rx $rx -ry $ry -rw $rw -rh $rh -Quiet -AllowDuringPlay -NoLog -MaxBytes $mb
             # 只抓+编码
             if ($null -eq $script:frame) { break }
-            if ($script:frame.Length -eq 0) { Start-Sleep -Milliseconds 5; continue }   # v4 图块：画面没变，跳过这一帧
+            if ($script:frame.Length -eq 0) {
+                # v4 图块：画面没变，没有整帧要发。
+                # 但板子有 5 秒空闲清屏，所以空闲超过 2 秒就补发一个 0 字节——
+                # 固件收到任何字节都会刷新空闲计时，而 0x00 不会匹配帧头，会被直接忽略。
+                if (((Get-Date) - $tLastSend).TotalSeconds -ge 2) {
+                    try {
+                        Send-Bytes -sp $sp -bytes ([byte[]]@(0)) -baudRate $baudRate -NoDrain
+                        $tLastSend = Get-Date
+                    } catch { }
+                }
+                Start-Sleep -Milliseconds 5
+                continue
+            }
             try {
                 Send-Bytes -sp $sp -bytes $script:frame -baudRate $baudRate -NoDrain
             } catch {
                 Log ("连续抓屏发送失败: {0}" -f $_.Exception.Message)
                 break
             }
+            $tLastSend = Get-Date
             $n++
             # 限速：链路实测约 150 KB/s，留余量按 130 KB/s 走。
             # 不限速会把板子喂爆（12.4KB/帧 x 14fps = 174 KB/s，板子收不全 -> 卡在半帧，

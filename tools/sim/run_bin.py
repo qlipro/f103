@@ -65,6 +65,7 @@ def main():
     ap.add_argument('bin')
     ap.add_argument('--max-insn', type=int, default=500000)
     ap.add_argument('--chunk', type=int, default=50000)
+    ap.add_argument('--stop-at', type=lambda s: int(s, 0), default=0)
     args = ap.parse_args()
 
     data = open(args.bin, 'rb').read()
@@ -124,7 +125,8 @@ def main():
     tick = 0
     while done < args.max_insn:
         try:
-            uc.emu_start(pc | 1, 0, count=args.chunk)
+            until = args.stop_at if args.stop_at else 0
+            uc.emu_start(pc | 1, until, count=args.chunk)
         except Exception as e:
             st['fault'] = str(e)
             print('!! stopped: %s' % e)
