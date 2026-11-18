@@ -62,11 +62,13 @@ void Error_Handler(void);
 #define KEY_GPIO_Port GPIOA
 #ifdef USE_USB_CDC
 /* USB build (standard F103 board): PA11/PA12 belong to the USB PHY now, so the
- * panel's RST/DC move to PB4/PB3.  PB3=JTDO, PB4=NJTRST: free once JTAG is
- * disabled and SWD kept -> gpio.c calls __HAL_AFIO_REMAP_SWJ_NOJTAG(). */
-#define RST_Pin GPIO_PIN_4
+ * panel's RST/DC moved off PB4/PB3.  PB4=NJTRST and PB3=JTDO are JTAG pins: an
+ * SWD reset can drive them before MX_GPIO_Init() runs, which left the panel
+ * uninitialised (white screen) until a full power cycle.  RST/DC now sit on
+ * PB12/PB14: plain GPIO, next to the SPI2 pins, never touched by SWD/JTAG. */
+#define RST_Pin GPIO_PIN_12
 #define RST_GPIO_Port GPIOB
-#define DC_Pin GPIO_PIN_3
+#define DC_Pin GPIO_PIN_14
 #define DC_GPIO_Port GPIOB
 #else
 #define RST_Pin GPIO_PIN_11

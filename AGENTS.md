@@ -377,3 +377,16 @@ powershell -NoProfile -File tools\usb_frame_test.ps1 -Port COM10 -Frames 30 -Ima
 计数器地址（这一版固件，换固件要重新用 `arm-none-eabi-nm` 查）：
 `dbg_cyc_loop=0x2000109C`、`dbg_cyc_wait=0x20000D14`、`dbg_bytes=0x200005DC`、`dbg_bands=0x20000D18`。
 读法：`py -m pyocd commander -t stm32f103c8 -f 1M -c "read32 0x2000109C" ...`（**抓屏时也能读，SWD 不占串口**）。
+
+### 12.7 面板 RST/DC 换脚（2026-11-19，PB4/PB3 → PB12/PB14）
+
+USB 版原来把面板的 RST/DC 放在 **PB4(NJTRST)/PB3(JTDO)**，靠 `__HAL_AFIO_REMAP_SWJ_NOJTAG()`
+把它们变成 GPIO。后果：**用 SWD 复位/烧录时，这两个脚在 `MX_GPIO_Init()` 之前仍归 JTAG**，
+屏的硬复位脉冲落不到面板上；一旦面板被中断在半帧状态，连软复位（`0x01`）都救不回来，
+**只有彻底断电（拔插 USB）才恢复**——表现为"一烧固件就白屏"。
+
+现在改成 **RST = PB12、DC = PB14**（普通 GPIO，紧挨 SPI2 的 PB13/PB15，与 SWD/JTAG 无关）。
+`PA15`(LCD CS) 仍是 JTDI，所以 `NOJTAG` 那条 remap 还要保留。
+
+接线（USB 版）：`SCK=PB13  MOSI=PB15  CS=PA15  RST=PB12  DC=PB14`
+（串口版仍是 `RST=PA11  DC=PA12  CS=PA15`，改脚只在 `#ifdef USE_USB_CDC` 分支里）。

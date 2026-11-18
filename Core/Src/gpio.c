@@ -52,8 +52,9 @@ void MX_GPIO_Init(void)
 
   /*Configure GPIO pin Output Level */
 #ifdef USE_USB_CDC
-  /* USB build: PA11/PA12 are the USB PHY, the panel's RST/DC moved to PB4/PB3.
-     PB3/PB4 are JTDO/NJTRST, so drop JTAG but keep SWD for debugging. */
+  /* USB build: PA11/PA12 are the USB PHY; the panel's RST/DC are PB12/PB14
+     (moved off the JTAG pins PB4/PB3 so an SWD reset cannot leave the panel
+     uninitialised).  PA15 (LCD CS) is still JTDI, so drop JTAG, keep SWD. */
   __HAL_RCC_AFIO_CLK_ENABLE();
   __HAL_AFIO_REMAP_SWJ_NOJTAG();
   HAL_GPIO_WritePin(CS_GPIO_Port, CS_Pin, GPIO_PIN_RESET);
