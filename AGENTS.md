@@ -283,3 +283,76 @@ A5 05 flags backlog_lo backlog_hi ovf_lo ovf_hi
 
 统计口径：连续抓屏的 KB/s 必须用**累计字节**算（`$sentBytes`），
 不能用“当前帧大小 × 帧数”——中途切模式会虚高（实测真彩色报出 307 KB/s，比 2 Mbps 理论上限还高 26%）。
+
+## 十二、USB CDC 版固件（DebugUSB，2026-11-19 实测）
+
+板子原生 USB（PA11/PA12）跑 USB 2.0 全速 CDC，PC 上枚举成"USB 串行设备"，
+VID:PID = `0483:5740`（本机现在是 **COM10**）。**这一版不需要探针、不需要 USART2**，
+12 Mbps 全速 + CDC 的 NAK 反压（不回 ACK 就是流控），所以不会因为"发太快"丢字节。
+
+### 12.1 构建 / 烧录
+
+`DebugUSB/` 是**独立的 CubeIDE 构建树**（与 `Debug/` 并列，互不影响）：
+
+```powershell
+$makeBin="C:\ST\STM32CubeIDE_1.19.0\STM32CubeIDE\plugins\com.st.stm32cube.ide.mcu.externaltools.make.win32_2.2.200.202604021615\tools\bin"
+$gccBin="C:\ST\STM32CubeCLT_1.20.0\GNU-tools-for-STM32\bin"
+$env:PATH="$makeBin;$gccBin;$env:PATH"
+Push-Location DebugUSB; make -j8 all; Pop-Location
+
+& "$gccBin\arm-none-eabi-objcopy.exe" -O binary DebugUSB\f103.elf DebugUSB\f103.bin
+$env:PYTHONPATH="C:\Users\jt\AppData\Local\Temp\pyocd_pkg"
+py -m pyocd load -t stm32f103c8 -f 1M DebugUSB\f103.bin
+```
+
+- **`-DUSE_USB_CDC` 写在 `DebugUSB/Core/Src/subdir.mk` 这类自动生成文件里**。
+  用 CubeIDE 重新生成 makefile、或从 `Debug/` 拷构建文件，这个宏就没了 ——
+  编译出来的固件会悄悄退回 USART2 版，但 ELF 照样成功。改完先
+  `Select-String DebugUSB/Core/Src/subdir.mk USE_USB_CDC` 确认一下。
+- `make all` 只产出 ELF，**不生成 bin**：烧之前记得手动 objcopy（否则烧的是上一次的旧 bin）。
+
+### 12.2 固件侧改动（相对串口版）
+
+- `usbd_cdc_if.c`：CDC 收到的字节直接塞进 `display_mode.c` 的 RX 环
+  （`Display_UsbRx`），**解析器一行没改**；只有环里剩余空间 ≥64 B 才重新挂端点，
+  否则让主机吃 NAK —— 这就是"不丢字节"的来源，别为了吞吐把它改成无条件 re-arm。
+- `DISPLAY` 的 RX 环在 USB 版缩到 **768 B**（RAM 只剩约 1.9 KB 栈），
+  连续抓屏工具日志里的"RX 环 768"就是它。
+- 链路遥测（`A5 05 …`）改走 `CDC_Transmit_FS`，格式与串口版完全一致。
+- `'B'`（改波特率）这类 USART 命令在 USB 版没有意义：工具已跳过，不会再发 `LFB..Z`。
+- 资源账：`text 46548 / data 696 / bss 18864`，栈约 1.9 KB —— 继续加缓冲前先看这个数。
+
+### 12.3 实测（2026-11-19，COM10，积压/溢出均 0）
+
+| 模式 | 每帧 | 帧率 | 吞吐 |
+|---|---|---|---|
+| v2 RGB332 **raw**（照片） | 20,488 B | 11.0 fps | 220 KiB/s |
+| v2 RGB332 **RLE**（色块图） | 4,858 B | **35.1 fps** | 167 KiB/s |
+| v4 图块（64 块 rgb565，合成） | 33 KB | ~9.6 帧/s | 310 KiB/s |
+
+对比第十一节的串口版（332+RLE 13.3 fps / 135 KB/s），RLE 抓屏宽到 **2.6 倍**；
+此时瓶颈已经不是链路，而是**板子的取像素/刷屏路径**（220~310 KB/s 像素字节）。
+纯解析不刷屏的上限约 **440 KiB/s**（`tools\usb_bench.ps1 -NoDraw`），
+也就是说还有约一倍的余量留给"少发字节"的优化。
+
+### 12.4 工具侧（`img2lcd_gui.ps1`）
+
+- `Test-UsbCdcPort`：读注册表把 COM 名映射回 `VID_0483&PID_5740`（本机 WMI 被限制，
+  查 `Win32_PnPEntity` 会 Access Denied，别再用 WMI）。
+- USB 端口上：**跳过 `Sync-BoardBaud`**（波特率无意义）、**`rateCap = 0` 不限速**
+  （`F103Port::WriteFrame` 直接整帧 `Write`，靠板子 NAK 反压）、
+  连续抓屏的限速改用 `cfg.UsbBytesPerSec = 300000`（原来的 190 KB/s 会把 USB 压回 UART 水平）。
+- 串口端口行为完全不变（UART 链路仍然必须限速，整速推会溢出花屏）。
+
+### 12.5 验证脚本
+
+```powershell
+# 解析/链路上限（不刷屏，-NoDraw）与整帧压测（会刷屏）
+powershell -NoProfile -File tools\usb_bench.ps1 -Port COM10 -Seconds 5
+powershell -NoProfile -File tools\usb_bench.ps1 -Port COM10 -Seconds 5 -NoDraw
+
+# 真实协议端到端：用 GUI 同一个编码器出 v2 帧，整速发 N 帧并读遥测
+powershell -NoProfile -File tools\usb_frame_test.ps1 -Port COM10 -Frames 30 -Image tools\color_bars.png
+```
+
+判读：`overrun 0` 且 `backlog peak ≤ 64` 才叫"链路没问题"；overrun > 0 说明有字节被丢，画面会错位。
