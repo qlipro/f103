@@ -399,10 +399,10 @@ USB 版原来把面板的 RST/DC 放在 **PB4(NJTRST)/PB3(JTDO)**，靠 `__HAL_A
 工具报"串口写入超时"→ 再打开就是"设备没有发挥作用"，**只能拔插 USB**。
 修复：`main.c` 的 `while(1)` 开头无条件调 `CDC_RxPoll()`（仅 `USE_USB_CDC`）。
 
-**试过但失败、别再试**：用 `USB->CNTR` 的 PDWN 位做"软断开"，让主机在 SWD 复位后重新枚举。
-`USBD_Init` 之前（30 ms）和 `USBD_Start` 之后（100 ms）两种都试了，这颗 F1 上设备都会停在
-suspend（CNTR 的 FSUSP=1），主机不再发 SOF，COM 口直接消失，比原来更糟。
-**烧录后仍需物理拔插一次**（`45e07ad` 已回滚）。
+**软断开（USB->CNTR 的 PDWN 位）**：目的是让主机在 SWD 复位后重新枚举（否则复位太短，
+主机保留旧地址，打开端口报"设备没有发挥作用"）。历史：`USBD_Init` 之前 30 ms 会停在 suspend；
+`USBD_Start` 之后 100 ms 也报不行；**现在改成之后 200 ms/200 ms 再试**（`usb_device.c`）。
+若设备仍停在 suspend（CNTR 的 FSUSP=1、COM 口消失），就把它撤掉，烧录后照旧物理拔插一次。
 
 **待查（未修）**：
 

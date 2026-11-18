@@ -27,4 +27,14 @@ void MX_USB_DEVICE_Init(void)
     {
         Error_Handler();
     }
+
+    /* Real soft disconnect, AFTER the stack is up: an SWD reset (SYSRESETREQ) is
+       far too short for the host to notice the DP pull-up drop, so Windows keeps
+       the old address/state and opening the COM port fails with "device not
+       functioning" until the cable is replugged.  Powering the transceiver down
+       for 100 ms makes the host see a genuine detach, then attach. */
+    USB->CNTR |= USB_CNTR_PDWN;
+    HAL_Delay(200);
+    USB->CNTR &= ~USB_CNTR_PDWN;
+    HAL_Delay(200);
 }
