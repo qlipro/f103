@@ -20,6 +20,9 @@
 #include "main.h"
 #ifdef USE_USB_CDC
 #include "usb_device.h"
+#ifdef USE_USB_CDC
+#include "usbd_cdc_if.h"
+#endif
 #endif
 #include "dma.h"
 #include "i2c.h"
@@ -596,6 +599,12 @@ LCD_ClearArea(8, 14, 100, 8, CYAN);
   /* USER CODE BEGIN WHILE */
   while (1)
   {
+#ifdef USE_USB_CDC
+    /* Re-arm the CDC OUT endpoint every loop: CDC_RxPoll() used to be called
+       only from Display_Poll(), so leaving display mode with rxPaused set left
+       the endpoint un-armed forever (host writes stall -> port wedged). */
+    CDC_RxPoll();
+#endif
 	  /* ==================== 闂佽绻掗崑娑氭崲閹邦喚涓嶅瀣凹濞岊亪鏌￠崶鈺佇炲ù鐘崇⊕娣囧﹪顢涘璇蹭壕鐎规洖娲ㄩ、鍛存⒑閹稿海鈽夐柣妤€鎳愬Σ鎰邦敇閵忕姷顦ч梺鍓插亝缁诲秴危闁秵鐓熼柣鎰级閿涙梻绱?==================== */
 	  if (display_mode_request) {
 	      display_mode_request = 0;
