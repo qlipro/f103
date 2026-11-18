@@ -32,12 +32,19 @@ $script:toolDir = if ($PSScriptRoot) { $PSScriptRoot } else { (Get-Location).Pat
 
 # ---- 可调参数集中管理（改这里，别散落在各处）----
 $script:cfg = @{
-    LinkBytesPerSec = 130000    # 实测链路约 150 KB/s，限速按 130 留余量
+    # 实测（2026-11-18 22:28，2 Mbps + 探针遥测）：板子积压恒 ≤2 B、溢出 0，
+    # 说明 F103 一直饿着；峰值 190 KB/s 是 PC→探针→UART 这段的真实上限。
+    # 老值 130000 每帧会白睡 20ms，直接吃掉了 1/3 的帧率。
+    LinkBytesPerSec = 190000
     SafeFrameBase   = 20000     # 2 Mbps 下的"安全帧大小"基准
     SmallFrameBase  = 10000     # 勾"限制帧大小"时的 2 Mbps 预算
     SendTimeoutMs   = 5000      # 一次发送最长等待
     DrainRatio      = 0.075     # 发完按波特率留的排空时间比例
 }
+# 连续抓屏的"快路径"开关：True 时缩放用 Bilinear、预览每 3 帧才刷一次，
+# 把每帧 60ms 左右的抓屏/编码开销压下来（实测墙钟 102 KB/s 而链路有 215 KB/s，差的就是它）。
+$script:fastGrab = $false
+$script:pvTick   = 0
 $script:logFile  = Join-Path $script:toolDir 'img2lcd_gui.log'
 try {
     if ((Test-Path -LiteralPath $script:logFile) -and
@@ -162,9 +169,16 @@ function New-ConvertedBitmap {
     $g = [System.Drawing.Graphics]::FromImage($bmp)
     try {
         $g.Clear([System.Drawing.Color]::Black)
-        $g.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
-        $g.PixelOffsetMode = [System.Drawing.Drawing2D.PixelOffsetMode]::HighQuality
-        $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::HighQuality
+        if ($script:fastGrab) {
+            # 连续抓屏：834x462 -> 128x160 用 Bilinear 就够（差 20ms/帧），肉眼几乎看不出
+            $g.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::Bilinear
+            $g.PixelOffsetMode = [System.Drawing.Drawing2D.PixelOffsetMode]::Half
+            $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::None
+        } else {
+            $g.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+            $g.PixelOffsetMode = [System.Drawing.Drawing2D.PixelOffsetMode]::HighQuality
+            $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::HighQuality
+        }
 
         switch ($fit) {
             'stretch' {
@@ -949,7 +963,8 @@ function Grab-RegionAndSend {
         $script:lowResW = 0
     }
     # 采样亮度：抓到的如果本来就是暗画面，屏上看着就像"没显示"
-    if ($script:convBmp) {
+    # 连续抓屏走 -NoLog，这段 320 次 GetPixel 纯属白烧（要几 ms/帧），直接跳过
+    if ($script:convBmp -and -not $NoLog) {
         $sumL = 0.0; $nL = 0; $nBlack = 0
         for ($yy = 0; $yy -lt $H; $yy += 8) {
             for ($xx = 0; $xx -lt $W; $xx += 8) {
@@ -983,6 +998,37 @@ function Grab-RegionAndSend {
 # 按坐标框发：区域框留空 = 全屏；只写 x,y = 从该点到屏幕右下角
 # 连续抓屏：同一块区域反复抓取并推送，直到点"停止"或关窗。
 # 发送走已验证的 UI 线程分块路径（板子对这个节奏是好的）。
+# 板子链路遥测（固件 display_mode.c：A5 05 flags backlog_lo backlog_hi ovf_lo ovf_hi，每 100ms 一帧）
+# 目的：把"130 KB/s 是猜的"换成实测。积压峰值接近 DISP_RX_BUF(1536 B) 就说明快到顶，
+# 溢出计数变大就说明已经丢字节（此时画面会出现错位/卡半帧，必须降速）。
+$script:tlmBuf  = New-Object System.Collections.Generic.List[byte]
+$script:tlmOvf  = 0
+$script:tlmPeak = 0
+$script:tlmLogT = Get-Date
+
+function Read-BoardTelemetry {
+    param($sp)
+
+    if (-not $sp) { return }
+    try { $n = $sp.BytesToRead } catch { return }
+    if ($n -le 0) { return }
+    $tmp = New-Object byte[] $n
+    $got = 0
+    try { $got = $sp.Read($tmp, 0, $n) } catch { return }
+    for ($i = 0; $i -lt $got; $i++) { $script:tlmBuf.Add($tmp[$i]) }
+    while ($script:tlmBuf.Count -ge 7) {
+        if ($script:tlmBuf[0] -ne 0xA5 -or $script:tlmBuf[1] -ne 0x05) { $script:tlmBuf.RemoveAt(0); continue }
+        $flag = $script:tlmBuf[2]
+        $bl = [int]$script:tlmBuf[3] -bor ([int]$script:tlmBuf[4] -shl 8)
+        $ov = [int]$script:tlmBuf[5] -bor ([int]$script:tlmBuf[6] -shl 8)
+        $script:tlmBuf.RemoveRange(0, 7)
+        if ($bl -gt $script:tlmPeak) { $script:tlmPeak = $bl }
+        if ($flag -band 1) { $script:tlmOvf = $ov }
+    }
+    # 没对上帧头就丢掉旧字节，避免列表无限长大
+    if ($script:tlmBuf.Count -gt 64) { $script:tlmBuf.RemoveRange(0, $script:tlmBuf.Count - 64) }
+}
+
 function Start-ContinuousCapture {
     param([int]$rx, [int]$ry, [int]$rw, [int]$rh)
 
@@ -1006,6 +1052,8 @@ function Start-ContinuousCapture {
 
     $sp = $null
     $n = 0
+    $sentBytes = 0
+    $sendMs = 0.0
     $tStart = Get-Date
     $tLastSend = Get-Date        # 增量传输保活用：上次真正发数据的时刻
     $tLog = Get-Date
@@ -1013,10 +1061,18 @@ function Start-ContinuousCapture {
         # 连续抓屏不再自动最小化：否则够不着画质/色彩控件；需要干净画面就把窗口挪出框选范围
         $sp = Open-Port $portName $baudRate
         $script:sp = $sp
+        $script:tlmBuf.Clear()
+        $script:tlmPeak = 0
+        $script:tlmOvf = 0
+        $script:tlmLogT = Get-Date
+        # 快路径：Bilinear 缩放 + 预览每 3 帧刷一次（实测墙钟 102 KB/s vs 链路 215 KB/s，差的就是这块）
+        $script:fastGrab = $true
+        $script:pvTick = 0
         Log ("连续抓屏开始: ({0},{1}) {2}x{3} -> {4} @ {5}, 间隔 {6} ms" -f $rx, $ry, $rw, $rh, $portName, $baudRate, $gap)
 
         while ($script:playing -and -not $form.IsDisposed) {
             $tFrame = Get-Date
+            Read-BoardTelemetry $sp
             # 不再限制连续抓屏的帧大小：限制会触发质量阶梯降质，表现为"连续发送时颜色被压平、
             # 整体偏蓝"。改为帧大小自由增长，用下面的 130 KB/s 限速控制节奏（代价是帧率自动下降）。
             # 不勾 = 完全不限制（帧多大都直接发，绝不降质）；勾上 = 10KB 预算，超了自动降质
@@ -1038,13 +1094,16 @@ function Start-ContinuousCapture {
                 continue
             }
             try {
+                $tSend0 = Get-Date
                 Send-Bytes -sp $sp -bytes $script:frame -baudRate $baudRate -NoDrain
+                $sendMs += ((Get-Date) - $tSend0).TotalMilliseconds
             } catch {
                 Log ("连续抓屏发送失败: {0}" -f $_.Exception.Message)
                 break
             }
             $tLastSend = Get-Date
             $n++
+            $sentBytes += $script:frame.Length
             # 限速：链路实测约 150 KB/s，留余量按 130 KB/s 走。
             # 不限速会把板子喂爆（12.4KB/帧 x 14fps = 174 KB/s，板子收不全 -> 卡在半帧，
             # 之后连静态图都会被吞掉，必须重进 display> 才能恢复）。
@@ -1057,8 +1116,17 @@ function Start-ContinuousCapture {
             }
             if (((Get-Date) - $tLog).TotalSeconds -ge 2) {
                 $secs = [Math]::Max(0.001, ((Get-Date) - $tStart).TotalSeconds)
-                Log ("连续抓屏: {0} 帧, {1:F1}s, {2:F1} fps, {3:N0} B/帧, {4:N0} KB/s" -f $n, $secs, ($n / $secs), $script:frame.Length, ($script:frame.Length * $n / 1024.0 / $secs))
+                $avgB = if ($n -gt 0) { $sentBytes / $n } else { 0 }
+                $effKB = if ($sendMs -gt 1) { ($sentBytes / 1024.0) / ($sendMs / 1000.0) } else { 0 }
+                Log ("连续抓屏: {0} 帧, {1:F1}s, {2:F1} fps, 平均 {3:N0} B/帧(当前 {4:N0})，墙钟 {5:N0} KB/s，实测发送 {6:N0} KB/s" -f $n, $secs, ($n / $secs), $avgB, $script:frame.Length, ($sentBytes / 1024.0 / $secs), $effKB)
                 $tLog = Get-Date
+            }
+            # 链路实测（板子回送）：老固件收不到遥测，这里会一直是 0/0
+            if (((Get-Date) - $script:tlmLogT).TotalSeconds -ge 1) {
+                Log ("链路: 积压峰值 {0} B (RX 环 1536)，溢出累计 {1} B，限速 {2:N0} B/s" -f `
+                    $script:tlmPeak, $script:tlmOvf, $script:cfg.LinkBytesPerSec)
+                $script:tlmLogT = Get-Date
+                $script:tlmPeak = 0
             }
             if ($gap -gt 0) {
                 $t0 = Get-Date
@@ -1080,6 +1148,7 @@ function Start-ContinuousCapture {
         } catch { }
         $script:sp = $null
         $script:playing = $false
+        $script:fastGrab = $false
         try {
             if (-not $form.IsDisposed -and $form.WindowState -eq 'Minimized') { $form.WindowState = 'Normal' }
             if (-not $form.IsDisposed) { $btnStop.Enabled = $false; $btnPlay.Enabled = $true }
@@ -1229,9 +1298,18 @@ function Show-FrameAt {
 
     $fit = Get-FitMode
 
-    if ($script:pvBmp)   { $script:pvBmp.Dispose();   $script:pvBmp = $null }
+    # 连续抓屏时预览每 3 帧刷一次：重建位图 + PictureBox 重绘 + Label 文本都在 UI 线程上
+    $wantPv = $true
+    if ($script:fastGrab) {
+        $script:pvTick++
+        $wantPv = (($script:pvTick % 3) -eq 0)
+    }
+
+    if ($wantPv) {
+        if ($script:pvBmp)   { $script:pvBmp.Dispose();   $script:pvBmp = $null }
+        $pic.Image = $null
+    }
     if ($script:convBmp) { $script:convBmp.Dispose(); $script:convBmp = $null }
-    $pic.Image = $null
 
     if ($chkRotate.Checked) {
         # 横屏：先按 160x128 横向排版，再整体顺时针转 90° 放进 128x160 画布。
@@ -1273,12 +1351,14 @@ function Show-FrameAt {
     $gains          = Get-ColorGain
     $script:frame   = Get-FrameBytes -bmp $script:convBmp -compress $chkCompress.Checked -levels $script:frameLevels `
                                     -rGain $gains[0] -bGain $gains[1] -gamma $gains[2] -bright $gains[3]
-    $script:pvBmp   = New-PreviewBitmap -bmp $script:convBmp -scale $SCALE
-    $pic.Image = $script:pvBmp
+    if ($wantPv) {
+        $script:pvBmp   = New-PreviewBitmap -bmp $script:convBmp -scale $SCALE
+        $pic.Image = $script:pvBmp
 
-    $lblInfo.Text = ("源 {0}x{1}   缩放 {2}`r`n帧 {3}/{4}   字节 {5}" -f `
-        $script:srcImg.Width, $script:srcImg.Height, $fit,
-        ($index + 1), $script:frameCount, $script:frame.Length)
+        $lblInfo.Text = ("源 {0}x{1}   缩放 {2}`r`n帧 {3}/{4}   字节 {5}" -f `
+            $script:srcImg.Width, $script:srcImg.Height, $fit,
+            ($index + 1), $script:frameCount, $script:frame.Length)
+    }
 
     if ($script:playing) {
         $btnSend.Enabled = $false

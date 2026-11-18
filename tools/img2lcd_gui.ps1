@@ -41,6 +41,10 @@ $script:cfg = @{
     SendTimeoutMs   = 5000      # 一次发送最长等待
     DrainRatio      = 0.075     # 发完按波特率留的排空时间比例
 }
+# 连续抓屏的"快路径"开关：True 时缩放用 Bilinear、预览每 3 帧才刷一次，
+# 把每帧 60ms 左右的抓屏/编码开销压下来（实测墙钟 102 KB/s 而链路有 215 KB/s，差的就是它）。
+$script:fastGrab = $false
+$script:pvTick   = 0
 $script:logFile  = Join-Path $script:toolDir 'img2lcd_gui.log'
 try {
     if ((Test-Path -LiteralPath $script:logFile) -and
@@ -165,9 +169,16 @@ function New-ConvertedBitmap {
     $g = [System.Drawing.Graphics]::FromImage($bmp)
     try {
         $g.Clear([System.Drawing.Color]::Black)
-        $g.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
-        $g.PixelOffsetMode = [System.Drawing.Drawing2D.PixelOffsetMode]::HighQuality
-        $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::HighQuality
+        if ($script:fastGrab) {
+            # 连续抓屏：834x462 -> 128x160 用 Bilinear 就够（差 20ms/帧），肉眼几乎看不出
+            $g.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::Bilinear
+            $g.PixelOffsetMode = [System.Drawing.Drawing2D.PixelOffsetMode]::Half
+            $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::None
+        } else {
+            $g.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+            $g.PixelOffsetMode = [System.Drawing.Drawing2D.PixelOffsetMode]::HighQuality
+            $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::HighQuality
+        }
 
         switch ($fit) {
             'stretch' {
@@ -952,7 +963,8 @@ function Grab-RegionAndSend {
         $script:lowResW = 0
     }
     # 采样亮度：抓到的如果本来就是暗画面，屏上看着就像"没显示"
-    if ($script:convBmp) {
+    # 连续抓屏走 -NoLog，这段 320 次 GetPixel 纯属白烧（要几 ms/帧），直接跳过
+    if ($script:convBmp -and -not $NoLog) {
         $sumL = 0.0; $nL = 0; $nBlack = 0
         for ($yy = 0; $yy -lt $H; $yy += 8) {
             for ($xx = 0; $xx -lt $W; $xx += 8) {
@@ -1053,6 +1065,9 @@ function Start-ContinuousCapture {
         $script:tlmPeak = 0
         $script:tlmOvf = 0
         $script:tlmLogT = Get-Date
+        # 快路径：Bilinear 缩放 + 预览每 3 帧刷一次（实测墙钟 102 KB/s vs 链路 215 KB/s，差的就是这块）
+        $script:fastGrab = $true
+        $script:pvTick = 0
         Log ("连续抓屏开始: ({0},{1}) {2}x{3} -> {4} @ {5}, 间隔 {6} ms" -f $rx, $ry, $rw, $rh, $portName, $baudRate, $gap)
 
         while ($script:playing -and -not $form.IsDisposed) {
@@ -1133,6 +1148,7 @@ function Start-ContinuousCapture {
         } catch { }
         $script:sp = $null
         $script:playing = $false
+        $script:fastGrab = $false
         try {
             if (-not $form.IsDisposed -and $form.WindowState -eq 'Minimized') { $form.WindowState = 'Normal' }
             if (-not $form.IsDisposed) { $btnStop.Enabled = $false; $btnPlay.Enabled = $true }
@@ -1282,9 +1298,18 @@ function Show-FrameAt {
 
     $fit = Get-FitMode
 
-    if ($script:pvBmp)   { $script:pvBmp.Dispose();   $script:pvBmp = $null }
+    # 连续抓屏时预览每 3 帧刷一次：重建位图 + PictureBox 重绘 + Label 文本都在 UI 线程上
+    $wantPv = $true
+    if ($script:fastGrab) {
+        $script:pvTick++
+        $wantPv = (($script:pvTick % 3) -eq 0)
+    }
+
+    if ($wantPv) {
+        if ($script:pvBmp)   { $script:pvBmp.Dispose();   $script:pvBmp = $null }
+        $pic.Image = $null
+    }
     if ($script:convBmp) { $script:convBmp.Dispose(); $script:convBmp = $null }
-    $pic.Image = $null
 
     if ($chkRotate.Checked) {
         # 横屏：先按 160x128 横向排版，再整体顺时针转 90° 放进 128x160 画布。
@@ -1326,12 +1351,14 @@ function Show-FrameAt {
     $gains          = Get-ColorGain
     $script:frame   = Get-FrameBytes -bmp $script:convBmp -compress $chkCompress.Checked -levels $script:frameLevels `
                                     -rGain $gains[0] -bGain $gains[1] -gamma $gains[2] -bright $gains[3]
-    $script:pvBmp   = New-PreviewBitmap -bmp $script:convBmp -scale $SCALE
-    $pic.Image = $script:pvBmp
+    if ($wantPv) {
+        $script:pvBmp   = New-PreviewBitmap -bmp $script:convBmp -scale $SCALE
+        $pic.Image = $script:pvBmp
 
-    $lblInfo.Text = ("源 {0}x{1}   缩放 {2}`r`n帧 {3}/{4}   字节 {5}" -f `
-        $script:srcImg.Width, $script:srcImg.Height, $fit,
-        ($index + 1), $script:frameCount, $script:frame.Length)
+        $lblInfo.Text = ("源 {0}x{1}   缩放 {2}`r`n帧 {3}/{4}   字节 {5}" -f `
+            $script:srcImg.Width, $script:srcImg.Height, $fit,
+            ($index + 1), $script:frameCount, $script:frame.Length)
+    }
 
     if ($script:playing) {
         $btnSend.Enabled = $false

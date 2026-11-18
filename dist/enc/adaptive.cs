@@ -25,11 +25,12 @@ public static class LcdAdaptiveEncoder
     private static byte[] _prev;
     private static int _pw, _ph;
     private static bool _auto565;
+    private static bool _last565;   // 上一帧用的色深（增量模式下切色深要整屏重发）
     private static byte _seq;
 
     public static void Reset()
     {
-        _prev = null; _pw = 0; _ph = 0; _auto565 = false; _seq = 0;
+        _prev = null; _pw = 0; _ph = 0; _auto565 = false; _last565 = false; _seq = 0;
     }
 
     public static byte[] Build(byte[] bgra, int w, int h, int stride,
@@ -110,9 +111,15 @@ public static class LcdAdaptiveEncoder
             use565 = Force565;
         }
 
+        /* 色深一变，屏幕上已经画好的块就跟新块不是同一个色深了：增量模式只重发"变化"的块，
+         * 没变的块会永远停在老色深（表现为一块块颜色跟周围对不上）。
+         * 所以色深切换时强制整屏重发一次，代价是一帧全量（332->565 约 41KB）。 */
+        bool depthChanged = (use565 != _last565);
+        _last565 = use565;
+
         byte[] frame;
         if (Tile)
-            frame = BuildTile(bgra, px, w, h, stride, rGain, bGain, lut, step, levels, use565, sizeChanged);
+            frame = BuildTile(bgra, px, w, h, stride, rGain, bGain, lut, step, levels, use565, sizeChanged || depthChanged);
         else if (use565)
             frame = BuildFull565(bgra, w, h, stride, rGain, bGain, lut, step, levels);
         else
