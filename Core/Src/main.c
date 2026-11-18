@@ -68,7 +68,7 @@
 static uint32_t last_process_time = 0;
 uint32_t last_display1 = 0;
 uint32_t last_display2 = 0;
-char display_buf[16];  // 局部缓冲区，不占用全局内存
+char display_buf[16];  // 灞€閮ㄧ紦鍐插尯锛屼笉鍗犵敤鍏ㄥ眬鍐呭瓨
 char uart_buffer[32];
 float angle1 =0;
 float angle2 =0;
@@ -77,7 +77,7 @@ float angle2 =0;
 
 static int16_t last_position = 0;
 static uint32_t last_rotate_time = 0;
-static uint8_t timer_active = 0;        // 定时器是否激活
+static uint8_t timer_active = 0;        // 瀹氭椂鍣ㄦ槸鍚︽縺娲?
 
 static uint32_t last_check = 0;
 
@@ -90,14 +90,14 @@ extern volatile uint8_t time_update_flag;
 static uint8_t mode = 0;
 static uint8_t char_index = 0;
 static uint8_t inpmode = 0;
-static uint8_t last_inpmode = 0xFF;   // 上电第一圈强制刷新一次
+static uint8_t last_inpmode = 0xFF;   // 涓婄數绗竴鍦堝己鍒跺埛鏂颁竴娆?
 static uint8_t cmd_index = 0;
 static uint8_t cmd_tag = 0;
 
 static uint8_t cmd_level = 0;
 static uint32_t mask = 0;
 
-/* 正式页上的命令记录：执行后搬到草稿页 */
+/* 姝ｅ紡椤典笂鐨勫懡浠よ褰曪細鎵ц鍚庢惉鍒拌崏绋块〉 */
 static uint8_t  cmdlog_active = 0;
 static uint16_t cmdlog_page;
 static uint16_t cmdlog_line;
@@ -105,14 +105,14 @@ static uint16_t cmdlog_count;
 static uint16_t cmdlog_head;
 static uint8_t  cmdlog_pos;
 
-// 预览显示区域的位置（在文本框上方）
+// 棰勮鏄剧ず鍖哄煙鐨勪綅缃紙鍦ㄦ枃鏈涓婃柟锛?
 #define PREVIEW_X   8
 #define PREVIEW_Y   120
 #define MODE_X      8
 #define MODE_Y      25
 /* USER CODE END PV */
 
-/* ==================== 模式0 的子分支菜单 ==================== */
+/* ==================== 妯″紡0 鐨勫瓙鍒嗘敮鑿滃崟 ==================== */
 
 #define BRANCH_COUNT  7
 #define MENU_X        72
@@ -128,7 +128,7 @@ static uint8_t menu_active   = 0;
 static uint8_t menu_index    = 0;
 static uint8_t cursor_active = 0;
 
-/* 单击/双击判定：第一次点按后等 400ms，没等到第二次才开菜单 */
+/* 鍗曞嚮/鍙屽嚮鍒ゅ畾锛氱涓€娆＄偣鎸夊悗绛?400ms锛屾病绛夊埌绗簩娆℃墠寮€鑿滃崟 */
 #define DOUBLE_CLICK_MS  400
 static uint8_t  menu_pending = 0;
 static uint32_t menu_pending_tick = 0;
@@ -147,7 +147,7 @@ static void menu_close(void)
 {
     menu_active = 0;
     LCD_ClearArea(MENU_X, MENU_Y, MENU_W, BRANCH_COUNT * MENU_ROW, CYAN);
-    /* 列表是浮在文本区上的，关掉后把盖住的文字原样补回来 */
+    /* 鍒楄〃鏄诞鍦ㄦ枃鏈尯涓婄殑锛屽叧鎺夊悗鎶婄洊浣忕殑鏂囧瓧鍘熸牱琛ュ洖鏉?*/
     LCD_RefreshDisplay();
 }
 
@@ -179,7 +179,7 @@ static void preview_draw(void)
     }
 }
 
-/* 双击快捷键：光标直接跳到当前页文本末尾 */
+/* 鍙屽嚮蹇嵎閿細鍏夋爣鐩存帴璺冲埌褰撳墠椤垫枃鏈湯灏?*/
 static void cursor_to_end(void)
 {
     if (menu_active) {
@@ -196,7 +196,7 @@ static void cursor_to_end(void)
     preview_draw();
 }
 
-/* ==================== 换页分支 ==================== */
+/* ==================== 鎹㈤〉鍒嗘敮 ==================== */
 
 static uint8_t  page_select_active = 0;
 static uint16_t page_select_target = 0;
@@ -249,14 +249,14 @@ static void page_select_confirm(void)
 
     if (target >= lcd_ctx.page_count) {
         if (lcd_ctx.current_page != 0) {
-            /* 提示先落在当前数据页，再搬到草稿页，保持页面干净 */
+            /* 鎻愮ず鍏堣惤鍦ㄥ綋鍓嶆暟鎹〉锛屽啀鎼埌鑽夌椤碉紝淇濇寔椤甸潰骞插噣 */
             uint16_t pg = lcd_ctx.current_page;
             uint16_t l  = lcd_ctx.current_line;
             uint8_t  p  = (uint8_t)lcd_ctx.current_line_pos;
             uint16_t c  = lcd_ctx.history_count;
             uint16_t h  = lcd_ctx.history_head;
 
-            page_create_prompt(target);      /* 走 Y/N 确认建页 */
+            page_create_prompt(target);      /* 璧?Y/N 纭寤洪〉 */
             LCD_MoveTailToDraft(pg, l, p, c, h);
         } else {
             page_create_prompt(target);
@@ -267,9 +267,9 @@ static void page_select_confirm(void)
     }
 }
 
-/* ==================== 计算器：数字 / 符号两级选择 ==================== */
+/* ==================== 璁＄畻鍣細鏁板瓧 / 绗﹀彿涓ょ骇閫夋嫨 ==================== */
 
-static uint8_t cal_sym_mode = 0;            /* 0=数字选择，1=符号选择 */
+static uint8_t cal_sym_mode = 0;            /* 0=鏁板瓧閫夋嫨锛?=绗﹀彿閫夋嫨 */
 static uint8_t cal_echo_start_valid = 0;
 static uint16_t cal_echo_start_line;
 static uint8_t cal_echo_start_pos;
@@ -280,10 +280,10 @@ static void cal_preview_draw(void)
     LCD_ShowString(PREVIEW_X, PREVIEW_Y, preview_cmd, YELLOW, &afont12x8);
 }
 
-/* 点按：数字模式 → 进符号模式；符号模式 → 确认符号 */
+/* 鐐规寜锛氭暟瀛楁ā寮?鈫?杩涚鍙锋ā寮忥紱绗﹀彿妯″紡 鈫?纭绗﹀彿 */
 static void cal_token_click(void)
 {
-    timer_active = 0;          /* 点按取消还没到时间的 800ms 提交 */
+    timer_active = 0;          /* 鐐规寜鍙栨秷杩樻病鍒版椂闂寸殑 800ms 鎻愪氦 */
 
     if (!cal_sym_mode) {
         cal_sym_mode = 1;
@@ -294,7 +294,7 @@ static void cal_token_click(void)
     }
 
     if (strcmp(preview_cmd, "\\b") == 0) {
-        /* 退格只删表达式字符，不越过 cal> */
+        /* 閫€鏍煎彧鍒犺〃杈惧紡瀛楃锛屼笉瓒婅繃 cal> */
         if (cal_echo_start_valid &&
             (lcd_ctx.current_line > cal_echo_start_line ||
              (lcd_ctx.current_line == cal_echo_start_line &&
@@ -324,13 +324,13 @@ static void cal_token_click(void)
         }
         cal_sym_mode = 0;
         cal_echo_start_valid = 0;
-        return;                    /* 输出结果即结束计算 */
+        return;                    /* 杈撳嚭缁撴灉鍗崇粨鏉熻绠?*/
     } else {
         LCD_Printf("%s", preview_cmd);
-        cmd_calculate(mask);       /* 追加到 calchar */
+        cmd_calculate(mask);       /* 杩藉姞鍒?calchar */
     }
 
-    /* 回到数字选择 */
+    /* 鍥炲埌鏁板瓧閫夋嫨 */
     cal_sym_mode = 0;
     cmd_index = 0;
     strcpy(preview_cmd, cal_digits[0]);
@@ -359,7 +359,7 @@ static void menu_confirm(void)
     menu_close();
 }
 
-/* 光标子分支：只移动光标，不修改文本 */
+/* 鍏夋爣瀛愬垎鏀細鍙Щ鍔ㄥ厜鏍囷紝涓嶄慨鏀规枃鏈?*/
 static void cursor_move(int8_t direction)
 {
     LCD_ClearArea(lcd_ctx.cursor_x,
@@ -404,14 +404,14 @@ static void cursor_move(int8_t direction)
     }
 }
 
-/* 展示模式退出后：恢复背景、文本框外框、正文、模式行、预览和状态行 */
+/* 灞曠ず妯″紡閫€鍑哄悗锛氭仮澶嶈儗鏅€佹枃鏈澶栨銆佹鏂囥€佹ā寮忚銆侀瑙堝拰鐘舵€佽 */
 static void ui_restore_after_display(void)
 {
     char buf[24];
 
     LCD_Clear(CYAN);
 
-    /* 与 LCD_InitContext 里的外框保持一致 */
+    /* 涓?LCD_InitContext 閲岀殑澶栨淇濇寔涓€鑷?*/
     LCD_ClearArea(6, (uint8_t)(lcd_ctx.start_y - 2),
                   (uint8_t)(lcd_ctx.width + 4),
                   (uint8_t)(lcd_ctx.height + 4), WHITE);
@@ -440,8 +440,8 @@ static void ui_restore_after_display(void)
     snprintf(buf, sizeof(buf), "inpmode:%d", inpmode);
     LCD_ShowString(8, 145, buf, RED, &afont8x6);
 
-    /* 展示模式的收帧统计（NE/FE/ORE/RX 溢出）不再显示在界面上；
-     * 计数仍然在 display_mode.c 里持续统计，需要时把下面几行放开即可：
+    /* 灞曠ず妯″紡鐨勬敹甯х粺璁★紙NE/FE/ORE/RX 婧㈠嚭锛変笉鍐嶆樉绀哄湪鐣岄潰涓婏紱
+     * 璁℃暟浠嶇劧鍦?display_mode.c 閲屾寔缁粺璁★紝闇€瑕佹椂鎶婁笅闈㈠嚑琛屾斁寮€鍗冲彲锛?
      *
      *   uint32_t ne = 0, fe = 0, ore = 0, ovf = 0;
      *   Display_LineErrors(&ne, &fe, &ore, &ovf);
@@ -525,7 +525,7 @@ LCD_ClearArea(8, 14, 100, 8, CYAN);
 
     if(HAL_RTCEx_BKUPRead(&hrtc, RTC_BKP_DR1) != 0xA5A5)
     {
-        // 首次运行，设置初始时间
+        // 棣栨杩愯锛岃缃垵濮嬫椂闂?
         RTC_TimeTypeDef sTime = {0};
 
 
@@ -536,7 +536,7 @@ LCD_ClearArea(8, 14, 100, 8, CYAN);
 
 
 
-        // 写入标志，下次不会重置
+        // 鍐欏叆鏍囧織锛屼笅娆′笉浼氶噸缃?
         HAL_RTCEx_BKUPWrite(&hrtc, RTC_BKP_DR1, 0xA5A5);
         LCD_ShowString(0, 50, "First boot", YELLOW,  &afont8x6);
                 HAL_Delay(200);
@@ -555,18 +555,18 @@ LCD_ClearArea(8, 14, 100, 8, CYAN);
   LCD_InitContext(55, 5, &afont12x8, WHITE, BLACK);
 
 #if LCD_BENCH
-  LCD_Bench();                 // 临时：刷屏性能测量，结果从 USART2 输出
-  LCD_Clear(CYAN);             // 测完清屏，恢复原有开机画面
+  LCD_Bench();                 // 涓存椂锛氬埛灞忔€ц兘娴嬮噺锛岀粨鏋滀粠 USART2 杈撳嚭
+  LCD_Clear(CYAN);             // 娴嬪畬娓呭睆锛屾仮澶嶅師鏈夊紑鏈虹敾闈?
   LCD_InitContext(55, 5, &afont12x8, WHITE, BLACK);
 #endif
 
   LCD_Printf(" hello, A&B\n");
 
 
-  // 显示模式提示
+  // 鏄剧ず妯″紡鎻愮ず
   LCD_ShowString(8, 25, "Mode: letters", GREEN, &afont8x6);
 
-  // 显示初始预览
+  // 鏄剧ず鍒濆棰勮
   char preview_buf[20];
   sprintf(preview_buf, "[%c]", charset[mode][char_index]);
   LCD_ShowString(PREVIEW_X, PREVIEW_Y, preview_buf, YELLOW, &afont12x8);
@@ -581,7 +581,7 @@ LCD_ClearArea(8, 14, 100, 8, CYAN);
   /* USER CODE BEGIN WHILE */
   while (1)
   {
-	  /* ==================== 屏幕展示模式（优先处理） ==================== */
+	  /* ==================== 灞忓箷灞曠ず妯″紡锛堜紭鍏堝鐞嗭級 ==================== */
 	  if (display_mode_request) {
 	      display_mode_request = 0;
 	      timer_active = 0;
@@ -590,20 +590,20 @@ LCD_ClearArea(8, 14, 100, 8, CYAN);
 	  }
 	  if (Display_IsActive()) {
 	      if (HAL_GPIO_ReadPin(KEY_GPIO_Port, KEY_Pin) == GPIO_PIN_RESET) {
-	          HAL_Delay(20);                       // 消抖
+	          HAL_Delay(20);                       // 娑堟姈
 	          if (HAL_GPIO_ReadPin(KEY_GPIO_Port, KEY_Pin) == GPIO_PIN_RESET) {
 	              Display_Exit();
 	              ui_restore_after_display();
-	              /* 展示期间编码器可能被转过：退出时把位置基准同步掉 */
+	              /* 灞曠ず鏈熼棿缂栫爜鍣ㄥ彲鑳借杞繃锛氶€€鍑烘椂鎶婁綅缃熀鍑嗗悓姝ユ帀 */
 	              last_position = (int16_t)(__HAL_TIM_GET_COUNTER(&htim1) / 3);
 	              last_rotate_time = HAL_GetTick();
 	              timer_active = 0;
 	              while (HAL_GPIO_ReadPin(KEY_GPIO_Port, KEY_Pin) == GPIO_PIN_RESET) {
-	                  HAL_Delay(10);               // 等松手
+	                  HAL_Delay(10);               // 绛夋澗鎵?
 	              }
 	          }
 	      } else {
-	          Display_Poll();                      // 收帧头 / 搬像素
+	          Display_Poll();                      // 鏀跺抚澶?/ 鎼儚绱?
 	      }
 	      continue;
 	  }
@@ -635,12 +635,12 @@ LCD_ClearArea(8, 14, 100, 8, CYAN);
 //		sprintf(message_temp, "temperature: %.01f ", temperature);
 //		LCD_ShowString_DMA(8,44,message_temp,BLUE,&afont8x6);
 //		LCD_WaitForDMA();
-			    //光标闪烁处理
+			    //鍏夋爣闂儊澶勭悊
       if (!menu_active) {
-          LCD_CursorBlink();   // 列表浮在文本区上时别让光标下划线画到列表里
+          LCD_CursorBlink();   // 鍒楄〃娴湪鏂囨湰鍖轰笂鏃跺埆璁╁厜鏍囦笅鍒掔嚎鐢诲埌鍒楄〃閲?
       }
 
-	    // 显示光标位置信息（调试用）
+	    // 鏄剧ず鍏夋爣浣嶇疆淇℃伅锛堣皟璇曠敤锛?
 
 //	    LCD_GetCursorPos(&current_line, &current_pos);
 //
@@ -654,7 +654,7 @@ LCD_ClearArea(8, 14, 100, 8, CYAN);
 //	    past_line=current_line;
 //	    past_pos=current_pos;
 //	    }LCD_WaitForDMA();
-	    // ===== 显示当前 inpmode（只在变化时刷新，避免每圈占 2ms） =====
+	    // ===== 鏄剧ず褰撳墠 inpmode锛堝彧鍦ㄥ彉鍖栨椂鍒锋柊锛岄伩鍏嶆瘡鍦堝崰 2ms锛?=====
 	    if (inpmode != last_inpmode) {
 	        last_inpmode = inpmode;
 	        char mode_buf[30]={};
@@ -663,7 +663,7 @@ LCD_ClearArea(8, 14, 100, 8, CYAN);
 	    }
 
 
-	    // ==================== 1. 读取编码器位置 ====================
+	    // ==================== 1. 璇诲彇缂栫爜鍣ㄤ綅缃?====================
 	    int16_t current_position = (int16_t)__HAL_TIM_GET_COUNTER(&htim1)/3;
 //	    char a[20];
 //	    sprintf(a,"%02d",current_position);
@@ -671,42 +671,42 @@ LCD_ClearArea(8, 14, 100, 8, CYAN);
 //	    if(time_tag==1){
 //
 //	    }
-	    // ==================== 2. 检测编码器旋转 ====================
+	    // ==================== 2. 妫€娴嬬紪鐮佸櫒鏃嬭浆 ====================
 	    if (current_position != last_position) {
 	    	HAL_Delay(20);
 	    	if (current_position != last_position) {
 	        int8_t direction = (current_position > last_position) ? 1 : -1;
 	        last_position = current_position;
 	        if (page_create_target != 0xFFFF) {
-	            page_create_toggle();          // 建页提示：旋钮只在 Y / N 之间切
+	            page_create_toggle();          // 寤洪〉鎻愮ず锛氭棆閽彧鍦?Y / N 涔嬮棿鍒?
 	        } else if (page_select_active) {
-	            page_select_rotate(direction); // 换页分支：旋钮选页号
+	            page_select_rotate(direction); // 鎹㈤〉鍒嗘敮锛氭棆閽€夐〉鍙?
 	        } else if (menu_pending) {
-	            menu_pending = 0;              // 单击后立刻旋转：直接开菜单并继续转
+	            menu_pending = 0;              // 鍗曞嚮鍚庣珛鍒绘棆杞細鐩存帴寮€鑿滃崟骞剁户缁浆
 	            menu_open();
 	            menu_rotate(direction);
 	        } else if (menu_active) {
-	            menu_rotate(direction);        // 分支菜单：旋钮在列表里移动高亮
+	            menu_rotate(direction);        // 鍒嗘敮鑿滃崟锛氭棆閽湪鍒楄〃閲岀Щ鍔ㄩ珮浜?
 	        } else if(inpmode==0){
 	            if (cursor_active) {
-	                cursor_move(direction);    // 光标子分支：只移动光标
+	                cursor_move(direction);    // 鍏夋爣瀛愬垎鏀細鍙Щ鍔ㄥ厜鏍?
 	            } else {
-	        // 更新字符索引
+	        // 鏇存柊瀛楃绱㈠紩
 	        int len = strlen(charset[mode]);
 	        char_index = (char_index + len + direction) % len;
 
-	        // 清除之前的预览
+	        // 娓呴櫎涔嬪墠鐨勯瑙?
 	        LCD_ClearArea(PREVIEW_X, PREVIEW_Y,8*lcd_ctx.font->w, lcd_ctx.font->h, CYAN);
 
 
-	        // 显示当前选中的字符预览
+	        // 鏄剧ず褰撳墠閫変腑鐨勫瓧绗﹂瑙?
 	        if (mode == 4) {
-	            // 控制字符模式：显示预览文本
+	            // 鎺у埗瀛楃妯″紡锛氭樉绀洪瑙堟枃鏈?
 	            LCD_ShowString(PREVIEW_X, PREVIEW_Y,
 	                          ctrl_preview[char_index],
 	                          RED, &afont12x8);
 	        } else {
-	            // 普通字符模式：显示字符
+	            // 鏅€氬瓧绗︽ā寮忥細鏄剧ず瀛楃
 	            char preview_str[4] = "[ ]";
 	            preview_str[1] = charset[mode][char_index];
 	            LCD_ShowString(PREVIEW_X, PREVIEW_Y, preview_str,
@@ -745,7 +745,7 @@ LCD_ClearArea(8, 14, 100, 8, CYAN);
 	        		{
 	        			int mod = (time_count_tag == 0) ? 24 : 60;
 	        			int value = (int)time_count[time_count_tag] + direction;
-	        			value = (value % mod + mod) % mod;  // 负数取模会得到负值，先补一个周期再取模
+	        			value = (value % mod + mod) % mod;  // 璐熸暟鍙栨ā浼氬緱鍒拌礋鍊硷紝鍏堣ˉ涓€涓懆鏈熷啀鍙栨ā
 	        			time_count[time_count_tag] = (uint8_t)value;
 	        		}
 	        		sTime.Hours=time_count[0];
@@ -768,13 +768,13 @@ LCD_ClearArea(8, 14, 100, 8, CYAN);
 	        	if(tag_check()==HAL_OK){
 	        	const char** current_list = NULL;
 	        	if (cal_tag == 1) {
-	        	    /* 计算器：数字轮，点按后切符号表 */
+	        	    /* 璁＄畻鍣細鏁板瓧杞紝鐐规寜鍚庡垏绗﹀彿琛?*/
 	        	    current_list = cal_sym_mode ? cal_symbols : cal_digits;
 	        	} else {
 	        	    current_list = get_command_set_by_mask(mask);
 	        	}
 
-	        	    // 计算选定指令集的大小
+	        	    // 璁＄畻閫夊畾鎸囦护闆嗙殑澶у皬
 	        	    int list_size = 0;
 	        	    if (current_list) {
 	        	        while (current_list[list_size] != NULL) {
@@ -782,15 +782,15 @@ LCD_ClearArea(8, 14, 100, 8, CYAN);
 	        	        }
 	        	    }
 
-	        	    // 更新索引
+	        	    // 鏇存柊绱㈠紩
 	        	    if (list_size > 0) {
 	        	        cmd_index = (cmd_index + list_size + direction) % list_size;
 	        	    }
 
-	        	    // 清除预览区域
+	        	    // 娓呴櫎棰勮鍖哄煙
 	        	    LCD_ClearArea(PREVIEW_X, PREVIEW_Y, 8*lcd_ctx.font->w, lcd_ctx.font->h, CYAN);
 
-	        	    // 复制选中的指令到preview_cmd
+	        	    // 澶嶅埗閫変腑鐨勬寚浠ゅ埌preview_cmd
 	        	    if (current_list && list_size > 0) {
 
 	        	        strcpy(preview_cmd, current_list[cmd_index]);
@@ -800,16 +800,16 @@ LCD_ClearArea(8, 14, 100, 8, CYAN);
 	        		                          YELLOW, &afont12x8);
 	        	}
 	        }
-	        // 更新计时器
+	        // 鏇存柊璁℃椂鍣?
 	        last_rotate_time = HAL_GetTick();
-	        timer_active = 1;  // 启动800ms计时
+	        timer_active = 1;  // 鍚姩800ms璁℃椂
 	    }
 	    }
-	    // ==================== 3. 检测模式切换按钮 ====================
-	    // PA10 短按切换模式
+	    // ==================== 3. 妫€娴嬫ā寮忓垏鎹㈡寜閽?====================
+	    // PA10 鐭寜鍒囨崲妯″紡
 	    if (page_create_target != 0xFFFF &&
 	        HAL_GPIO_ReadPin(GPIOA, GPIO_PIN_10) == GPIO_PIN_RESET) {
-	        // 建页确认过程中按按键 = 取消，不切换模式
+	        // 寤洪〉纭杩囩▼涓寜鎸夐敭 = 鍙栨秷锛屼笉鍒囨崲妯″紡
 	        HAL_Delay(20);
 	        if (HAL_GPIO_ReadPin(GPIOA, GPIO_PIN_10) == GPIO_PIN_RESET) {
 	            page_create_commit(0);
@@ -818,10 +818,10 @@ LCD_ClearArea(8, 14, 100, 8, CYAN);
 	            }
 	        }
 	    } else if (HAL_GPIO_ReadPin(GPIOA, GPIO_PIN_10) == GPIO_PIN_RESET) {
-	        HAL_Delay(20);  // 消抖
+	        HAL_Delay(20);  // 娑堟姈
 
 	        if (HAL_GPIO_ReadPin(GPIOA, GPIO_PIN_10) == GPIO_PIN_RESET) {
-	            // 等待按钮释放
+	            // 绛夊緟鎸夐挳閲婃斁
 	        	if (cmdlog_active && cal_tag == 0) {
 	        		LCD_MoveTailToDraft(cmdlog_page, cmdlog_line, cmdlog_pos,
 	        		                    cmdlog_count, cmdlog_head);
@@ -837,23 +837,31 @@ LCD_ClearArea(8, 14, 100, 8, CYAN);
 	        	    cmd_level = 0;
 	        	}
 	        	if(time_tag==1){
-	        		time_count_tag =(time_count_tag+1)%3;
+	        		if (time_count_tag >= 2) {
+	        		    /* 调完“秒”了：短按直接退出时间模式，不再循环回“时” */
+	        		    time_tag = 0;
+	        		    time_count_tag = 0;
+	        		    LCD_RefreshDisplay();
+	        		    LCD_SyncCursor();
+	        		} else {
+	        		    time_count_tag++;
+	        		}
 	        	}
 	        	LCD_ClearArea(PREVIEW_X, PREVIEW_Y, 8*lcd_ctx.font->w, lcd_ctx.font->h, CYAN);
 	            uint32_t pressTime = 0;
-	            int longPressHandled = 0;  // 标记是否已经处理过长按
-	            uint32_t startTime = HAL_GetTick();  // 记录开始时间
+	            int longPressHandled = 0;  // 鏍囪鏄惁宸茬粡澶勭悊杩囬暱鎸?
+	            uint32_t startTime = HAL_GetTick();  // 璁板綍寮€濮嬫椂闂?
 	            while (HAL_GPIO_ReadPin(GPIOA, GPIO_PIN_10) == GPIO_PIN_RESET) {
 	                HAL_Delay(10);
 	                pressTime = HAL_GetTick() - startTime;
 
-					// 检测长按（例如1000ms = 1秒）
+					// 妫€娴嬮暱鎸夛紙渚嬪1000ms = 1绉掞級
 					if (pressTime >= 800 && !longPressHandled) {
 						if(time_tag==1){time_tag=0;}
 						longPressHandled = 1;
 						menu_pending = 0;
 						if (cal_tag == 1) {
-						    /* 长按：结束本次计算，记录搬草稿页 */
+						    /* 闀挎寜锛氱粨鏉熸湰娆¤绠楋紝璁板綍鎼崏绋块〉 */
 						    if (cmdlog_active) {
 						        LCD_MoveTailToDraft(cmdlog_page, cmdlog_line, cmdlog_pos,
 						                            cmdlog_count, cmdlog_head);
@@ -867,25 +875,25 @@ LCD_ClearArea(8, 14, 100, 8, CYAN);
 						    cal_echo_start_valid = 0;
 						}
 						if (page_select_active) {
-						    page_select_cancel();      // 长按退出换页，不切模式
+						    page_select_cancel();      // 闀挎寜閫€鍑烘崲椤碉紝涓嶅垏妯″紡
 						} else {
 						if (menu_active) {
 						    menu_close();
 						}
-						LCD_RefreshDisplay();// 确保光标位置正确
+						LCD_RefreshDisplay();// 纭繚鍏夋爣浣嶇疆姝ｇ‘
 				        LCD_SyncCursor();
-						// ===== 长按操作：切换输入模式（字符模式 / 命令模式）=====
+						// ===== 闀挎寜鎿嶄綔锛氬垏鎹㈣緭鍏ユā寮忥紙瀛楃妯″紡 / 鍛戒护妯″紡锛?====
 
 						 inpmode = (inpmode + 1) % 2;
 
-						// 显示提示信息
+						// 鏄剧ず鎻愮ず淇℃伅
 						LCD_ClearArea(PREVIEW_X, PREVIEW_Y,8*lcd_ctx.font->w, lcd_ctx.font->h, CYAN);
 						LCD_ShowString(8, 130, "Input Mode Changed", YELLOW, &afont8x6);
 						HAL_Delay(500);
 						LCD_ClearArea(8, 130, 120, 8, CYAN);
 
 						if(inpmode==1){
-							/* 命令从页面末尾开始，避免插进已有文本中间 */
+							/* 鍛戒护浠庨〉闈㈡湯灏惧紑濮嬶紝閬垮厤鎻掕繘宸叉湁鏂囨湰涓棿 */
 							lcd_ctx.current_line = lcd_ctx.history_count - 1;
 							lcd_ctx.current_line_pos =
 							    (uint8_t)strlen(lcd_ctx.history[lcd_ctx.current_page][lcd_ctx.current_line]);
@@ -894,7 +902,7 @@ LCD_ClearArea(8, 14, 100, 8, CYAN);
 								LCD_Printf("\n");
 							}
 						} else {
-						    /* 回到字符模式：把字符预览补回来 */
+						    /* 鍥炲埌瀛楃妯″紡锛氭妸瀛楃棰勮琛ュ洖鏉?*/
 						    preview_draw();
 						}
 						}
@@ -902,29 +910,29 @@ LCD_ClearArea(8, 14, 100, 8, CYAN);
 	            }
 	            if (!longPressHandled) {
 	                if (page_select_active) {
-	                    page_select_confirm();   // 换页：点按确认
+	                    page_select_confirm();   // 鎹㈤〉锛氱偣鎸夌‘璁?
 	                } else if (inpmode == 1 && cal_tag == 1) {
-	                    cal_token_click();       // 计算器：点按进符号 / 确认符号
+	                    cal_token_click();       // 璁＄畻鍣細鐐规寜杩涚鍙?/ 纭绗﹀彿
 	                } else if (menu_active) {
-	                    menu_confirm();      // 菜单里点按：直接确认
+	                    menu_confirm();      // 鑿滃崟閲岀偣鎸夛細鐩存帴纭
 	                } else if (inpmode == 0) {
 	                    if (menu_pending) {
-	                        // 第二次点按 = 双击：光标跳到文本末尾
+	                        // 绗簩娆＄偣鎸?= 鍙屽嚮锛氬厜鏍囪烦鍒版枃鏈湯灏?
 	                        menu_pending = 0;
 	                        cursor_to_end();
 	                    } else {
-	                        // 第一次点按：等 400ms 判断是不是双击
+	                        // 绗竴娆＄偣鎸夛細绛?400ms 鍒ゆ柇鏄笉鏄弻鍑?
 	                        menu_pending = 1;
 	                        menu_pending_tick = HAL_GetTick();
 	                    }
 	                }
-	                // 重置计时器
+	                // 閲嶇疆璁℃椂鍣?
 	                last_rotate_time = HAL_GetTick();
 	            }
 	        }
 	    }
 
-	    // 单击后 400ms 内没有第二次点按 → 打开分支菜单
+	    // 鍗曞嚮鍚?400ms 鍐呮病鏈夌浜屾鐐规寜 鈫?鎵撳紑鍒嗘敮鑿滃崟
 	    if (menu_pending &&
 	        (HAL_GetTick() - menu_pending_tick > DOUBLE_CLICK_MS) &&
 	        inpmode == 0 && !page_select_active && page_create_target == 0xFFFF) {
@@ -932,27 +940,27 @@ LCD_ClearArea(8, 14, 100, 8, CYAN);
 	        menu_open();
 	    }
 
-	    // ==================== 4. 800ms超时检测 ====================
-	    // 如果旋转后800ms没有操作，自动输出当前字符
+	    // ==================== 4. 800ms瓒呮椂妫€娴?====================
+	    // 濡傛灉鏃嬭浆鍚?00ms娌℃湁鎿嶄綔锛岃嚜鍔ㄨ緭鍑哄綋鍓嶅瓧绗?
 	    if (timer_active && (HAL_GetTick() - last_rotate_time > 800)) {
 	    	if (page_create_target != 0xFFFF) {
-	    	    // 建页确认：和 inpmode0 一样，停 800ms 让当前选择生效
+	    	    // 寤洪〉纭锛氬拰 inpmode0 涓€鏍凤紝鍋?800ms 璁╁綋鍓嶉€夋嫨鐢熸晥
 	    	    page_create_commit(page_create_choice == 0);
 	    	} else if (menu_active) {
-	    	    /* 分支菜单里不自动确认，等下一次点按 */
+	    	    /* 鍒嗘敮鑿滃崟閲屼笉鑷姩纭锛岀瓑涓嬩竴娆＄偣鎸?*/
 	    	} else if (page_select_active) {
-	    	    /* 换页选择里不自动输出字符 */
+	    	    /* 鎹㈤〉閫夋嫨閲屼笉鑷姩杈撳嚭瀛楃 */
 	    	} else if (inpmode == 0 && !cursor_active){
 				if (mode == 4) {
-					// 控制字符模式：执行控制功能
+					// 鎺у埗瀛楃妯″紡锛氭墽琛屾帶鍒跺姛鑳?
 					char ctrl_ch = charset[4][char_index];
 
-					// 执行控制字符
+					// 鎵ц鎺у埗瀛楃
 					LCD_Printf("%c", ctrl_ch);
 
 
 				} else {
-					// 普通字符模式：输出当前字符
+					// 鏅€氬瓧绗︽ā寮忥細杈撳嚭褰撳墠瀛楃
 					char ch = charset[mode][char_index];
 					LCD_Printf("%c", ch);
 
@@ -967,17 +975,17 @@ LCD_ClearArea(8, 14, 100, 8, CYAN);
 					}
 				if(cmd_calculate(mask) == HAL_OK){
 					if (lcd_ctx.current_page != 0 && !cmdlog_active) {
-						// 记下命令开始位置，执行后把这段记录搬到草稿页
+						// 璁颁笅鍛戒护寮€濮嬩綅缃紝鎵ц鍚庢妸杩欐璁板綍鎼埌鑽夌椤?
 						cmdlog_page  = lcd_ctx.current_page;
 						cmdlog_line  = lcd_ctx.current_line;
 						cmdlog_pos   = (uint8_t)lcd_ctx.current_line_pos;
 						cmdlog_count = lcd_ctx.history_count;
 						cmdlog_head  = lcd_ctx.history_head;
 						cmdlog_active = 1;
-						LCD_Printf("\n");   // 记录从新行开始，随后一起搬走
+						LCD_Printf("\n");   // 璁板綍浠庢柊琛屽紑濮嬶紝闅忓悗涓€璧锋惉璧?
 					}
 					if(strcmp(preview_cmd, "cal>") == 0){
-						LCD_Printf("%s", preview_cmd);  /* 页面上留 cal> 前缀 */
+						LCD_Printf("%s", preview_cmd);  /* 椤甸潰涓婄暀 cal> 鍓嶇紑 */
 						cal_sym_mode = 0;
 						cmd_index = 0;
 						cal_echo_start_line = lcd_ctx.current_line;
@@ -1030,7 +1038,7 @@ LCD_ClearArea(8, 14, 100, 8, CYAN);
 					}
 	    		}
 	    	}
-	        timer_active = 0;  // 停止计时
+	        timer_active = 0;  // 鍋滄璁℃椂
 
 
 	    }

@@ -499,7 +499,12 @@ HAL_StatusTypeDef cmd_process(uint32_t mask){
 		}
 		return HAL_ERROR;          // 还在选子菜单
 	}else
-	if(mask == 0x123){
+	if(mask == 0x23){              /* 功能 > motor>：和 display 一样，选完直接生效，不用第三层 */
+		LCD_Printf(">>");
+		motor_tag = 1;
+		return HAL_OK;
+	}else
+	if(mask == 0x123){             /* 旧的三层路径：保留兼容 */
 		LCD_Printf(">>");
 		motor_tag = 1;
 		return HAL_OK;
