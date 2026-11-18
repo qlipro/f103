@@ -222,3 +222,34 @@ py -m pyocd commander -t stm32f103c8 -f 1M -c "read32 0x08000000"
 - GCC / objcopy / nm / size：`C:\ST\STM32CubeCLT_1.20.0\GNU-tools-for-STM32\bin`
 - 构建目录 `Debug`，产物 `Debug\f103.elf` / `.bin` / `.hex`；
   全量重编：删掉 `Debug\**\*.o` 再 `make -j8 all`。
+
+### 10.4 屏幕模拟器（tools\sim，设备侧）
+
+不接屏时用它看工具发来的画面，并提供虚拟编码器。**固件不用改**，模拟器吃的就是工具发的协议。
+
+- `tools\sim\lcd_sim.cs`：协议解码 + 128x160 帧缓冲（支持 v1 / v2 / RLE / `'3'` / `'4'` 图块，
+  规则与第一节完全一致）；
+- `tools\sim\lcd_sim.ps1`：WinForms 界面 = 屏幕 + 虚拟编码器（旋钮 + 按钮）+ 两个串口。
+
+运行：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\sim\lcd_sim.ps1
+# 指定端口：-Port COM9 -Baud 2000000 -EncPort COM10
+# 自检（解码器）：-SelfTest
+```
+
+**串口怎么接**：工具 → 模拟器 需要一对虚拟串口（com0com / Virtual Serial Port Driver）。
+本机现状：`COM8 = \Device\USBSER000`（探针），`COM9 = \Device\Serial2`（主板原生串口），
+**不是一对**，所以要么装 com0com 建一对，要么给两边都加 TCP 传输（还没做）。
+
+**虚拟编码器事件格式**（走"事件串口"，默认 115200，CRLF 结尾）：
+
+| 事件 | 内容 |
+|---|---|
+| 旋钮顺时针一格 | `E:+1` |
+| 旋钮逆时针一格 | `E:-1` |
+| 按钮按下 | `B:1` |
+| 按钮松开 | `B:0` |
+
+旋钮操作：鼠标滚轮，或按住上下拖（18 px 一格）。
