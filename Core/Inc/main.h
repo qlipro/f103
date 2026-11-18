@@ -60,10 +60,20 @@ void Error_Handler(void);
 /* Private defines -----------------------------------------------------------*/
 #define KEY_Pin GPIO_PIN_10
 #define KEY_GPIO_Port GPIOA
+#ifdef USE_USB_CDC
+/* USB build (standard F103 board): PA11/PA12 belong to the USB PHY now, so the
+ * panel's RST/DC move to PB4/PB3.  PB3=JTDO, PB4=NJTRST: free once JTAG is
+ * disabled and SWD kept -> gpio.c calls __HAL_AFIO_REMAP_SWJ_NOJTAG(). */
+#define RST_Pin GPIO_PIN_4
+#define RST_GPIO_Port GPIOB
+#define DC_Pin GPIO_PIN_3
+#define DC_GPIO_Port GPIOB
+#else
 #define RST_Pin GPIO_PIN_11
 #define RST_GPIO_Port GPIOA
 #define DC_Pin GPIO_PIN_12
 #define DC_GPIO_Port GPIOA
+#endif
 #define CS_Pin GPIO_PIN_15
 #define CS_GPIO_Port GPIOA
 

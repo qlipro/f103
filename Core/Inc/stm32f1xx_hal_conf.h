@@ -34,6 +34,9 @@
   */
 
 #define HAL_MODULE_ENABLED
+#ifdef USE_USB_CDC
+#define HAL_PCD_MODULE_ENABLED
+#endif
   /*#define HAL_ADC_MODULE_ENABLED   */
 /*#define HAL_CRYP_MODULE_ENABLED   */
 /*#define HAL_CAN_MODULE_ENABLED   */

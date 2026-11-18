@@ -51,7 +51,16 @@ void MX_GPIO_Init(void)
   __HAL_RCC_GPIOB_CLK_ENABLE();
 
   /*Configure GPIO pin Output Level */
+#ifdef USE_USB_CDC
+  /* USB build: PA11/PA12 are the USB PHY, the panel's RST/DC moved to PB4/PB3.
+     PB3/PB4 are JTDO/NJTRST, so drop JTAG but keep SWD for debugging. */
+  __HAL_RCC_AFIO_CLK_ENABLE();
+  __HAL_AFIO_REMAP_SWJ_NOJTAG();
+  HAL_GPIO_WritePin(CS_GPIO_Port, CS_Pin, GPIO_PIN_RESET);
+  HAL_GPIO_WritePin(GPIOB, RST_Pin | DC_Pin, GPIO_PIN_RESET);
+#else
   HAL_GPIO_WritePin(GPIOA, RST_Pin|DC_Pin|CS_Pin, GPIO_PIN_RESET);
+#endif
 
   /*Configure GPIO pin : KEY_Pin */
   GPIO_InitStruct.Pin = KEY_Pin;
@@ -59,12 +68,22 @@ void MX_GPIO_Init(void)
   GPIO_InitStruct.Pull = GPIO_NOPULL;
   HAL_GPIO_Init(KEY_GPIO_Port, &GPIO_InitStruct);
 
+#ifdef USE_USB_CDC
+  GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP;
+  GPIO_InitStruct.Pull = GPIO_NOPULL;
+  GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
+  GPIO_InitStruct.Pin = CS_Pin;
+  HAL_GPIO_Init(CS_GPIO_Port, &GPIO_InitStruct);
+  GPIO_InitStruct.Pin = RST_Pin | DC_Pin;
+  HAL_GPIO_Init(GPIOB, &GPIO_InitStruct);
+#else
   /*Configure GPIO pins : RST_Pin DC_Pin CS_Pin */
   GPIO_InitStruct.Pin = RST_Pin|DC_Pin|CS_Pin;
   GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP;
   GPIO_InitStruct.Pull = GPIO_NOPULL;
   GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
   HAL_GPIO_Init(GPIOA, &GPIO_InitStruct);
+#endif
 
 }
 

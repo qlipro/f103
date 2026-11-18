@@ -18,6 +18,9 @@
 /* USER CODE END Header */
 /* Includes ------------------------------------------------------------------*/
 #include "main.h"
+#ifdef USE_USB_CDC
+#include "usb_device.h"
+#endif
 #include "dma.h"
 #include "i2c.h"
 #include "rtc.h"
@@ -500,6 +503,10 @@ int main(void)
   MX_TIM2_Init();
   MX_USART2_UART_Init();
   MX_RTC_Init();
+#ifdef USE_USB_CDC
+  /* USB FS device (CDC-ACM): replaces USART2 as the display link in this build. */
+  MX_USB_DEVICE_Init();
+#endif
   /* USER CODE BEGIN 2 */
   LCD_Init();
   for(uint16_t i=0x0000;i<CYAN;i+=((0x01<<6)+0X01)){

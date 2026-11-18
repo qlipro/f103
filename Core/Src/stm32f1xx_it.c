@@ -229,4 +229,16 @@ void TIM2_IRQHandler(void)
 
 /* USER CODE BEGIN 1 */
 
+#ifdef USE_USB_CDC
+extern PCD_HandleTypeDef hpcd;
+
+/**
+  * @brief This function handles USB low priority / CAN RX0 interrupt.
+  */
+void USB_LP_CAN1_RX0_IRQHandler(void)
+{
+  HAL_PCD_IRQHandler(&hpcd);
+}
+#endif
+
 /* USER CODE END 1 */
