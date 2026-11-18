@@ -412,3 +412,7 @@ USB 版原来把面板的 RST/DC 放在 **PB4(NJTRST)/PB3(JTDO)**，靠 `__HAL_A
 2. 遥测 `tlm_poll()` 把**栈数组** `uint8_t f[7]` 交给异步的 `CDC_Transmit_FS`；
    F1 的 HAL 是同步拷进 PMA，暂时安全，但建议改 `static`（和 §七 同一个教训）。
 3. `band_reset()` 在帧首会丢掉"已排队但没启动"的 band（我加的，只影响一帧的 8 行，视觉问题）。
+
+**已加：进入 display 模式时重初始化面板**。若面板被一条杂散命令/半帧搞坏（白屏、按键也没反应），
+软件侧唯一的恢复手段就是重跑 `LCD_Init()`。现在 `Display_Enter()` 一开始就调它（约 255 ms 延时），
+所以"按键退出 → 再进 display"就能把白屏救回来，不必再拔插 USB。
