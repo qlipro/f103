@@ -390,3 +390,25 @@ USB 版原来把面板的 RST/DC 放在 **PB4(NJTRST)/PB3(JTDO)**，靠 `__HAL_A
 
 接线（USB 版）：`SCK=PB13  MOSI=PB15  CS=PA15  RST=PB12  DC=PB14`
 （串口版仍是 `RST=PA11  DC=PA12  CS=PA15`，改脚只在 `#ifdef USE_USB_CDC` 分支里）。
+
+### 12.8 USB 版代码隐患清单（2026-11-19 夜）
+
+**已修：CDC OUT 端点可能永久不重挂**。`CDC_RxPoll()` 原来只在 `Display_Poll()` 里调用，
+而 main 只在 `Display_IsActive()` 时调 `Display_Poll()`。所以一旦 `rxPaused=1`（环暂时满）
+且此时退出 display 模式（按键 / 模式结束），端点就再也挂不上，主机写全部阻塞：
+工具报"串口写入超时"→ 再打开就是"设备没有发挥作用"，**只能拔插 USB**。
+修复：`main.c` 的 `while(1)` 开头无条件调 `CDC_RxPoll()`（仅 `USE_USB_CDC`）。
+
+**试过但失败、别再试**：想用 `USB->CNTR |= USB_CNTR_PDWN` + 30 ms 延时做"软断开"，
+让主机在 SWD 复位后重新枚举。实测这颗 F1 上设备会停在 suspend（CNTR 的 FSUSP=1），
+主机不再发 SOF，COM 口直接消失，比原来更糟。**烧录后仍需物理拔插一次**。
+
+**待查（未修）**：
+
+1. **栈余量**：`arm-none-eabi-nm` 显示 `__sf`（newlib stdio 文件表）在 `0x20004530`，
+   距 `_estack`(0x20005000) 只有 **2456 B**；链接脚本预留的 heap+stack 只有 1536 B。
+   任何深调用（`sprintf/vsnprintf`）都可能踩到 `__sf`，症状就是"画面在刷、文字全没"的白屏。
+   查法：用 SWD 从 `_ebss` 到当前 SP 之间涂 `0xDEADBEEF`，跑一段时间再读回，看最深用到哪。
+2. 遥测 `tlm_poll()` 把**栈数组** `uint8_t f[7]` 交给异步的 `CDC_Transmit_FS`；
+   F1 的 HAL 是同步拷进 PMA，暂时安全，但建议改 `static`（和 §七 同一个教训）。
+3. `band_reset()` 在帧首会丢掉"已排队但没启动"的 band（我加的，只影响一帧的 8 行，视觉问题）。
