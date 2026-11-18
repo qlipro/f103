@@ -22,6 +22,7 @@ C_SRCS += \
 ../Core/Src/mystring.c \
 ../Core/Src/printf.c \
 ../Core/Src/rtc.c \
+../Core/Src/servo.c \
 ../Core/Src/spi.c \
 ../Core/Src/stm32f1xx_hal_msp.c \
 ../Core/Src/stm32f1xx_it.c \
@@ -49,6 +50,7 @@ OBJS += \
 ./Core/Src/mystring.o \
 ./Core/Src/printf.o \
 ./Core/Src/rtc.o \
+./Core/Src/servo.o \
 ./Core/Src/spi.o \
 ./Core/Src/stm32f1xx_hal_msp.o \
 ./Core/Src/stm32f1xx_it.o \
