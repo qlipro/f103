@@ -132,6 +132,11 @@ def main():
     def on_write(uc, access, address, size, value, ud):
         st['writes'] += 1
         st['hot_writes'][address] += 1
+        # 固件写 RCC 时把''就绪位''补回去，否则它 RMW 写 CR/CFGR 会把桩值冲掉
+        if address == RCC_CR:
+            uc.mem_write(RCC_CR, struct.pack('<I', (value | 0x03030003) & 0xFFFFFFFF))
+        elif address == RCC_CFGR:
+            uc.mem_write(RCC_CFGR, struct.pack('<I', (value | 0x00000008) & 0xFFFFFFFF))
         if address == USART2_DR:
             st['usart'].append(value & 0xFF)
         elif address == SPI2_DR:
