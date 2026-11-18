@@ -113,7 +113,7 @@ static uint8_t  tile_hdr_n;
 static uint8_t  tile_tx, tile_ty, tile_enc;
 static uint16_t tile_left, tile_pos;
 #ifndef DISP_BAND_ROWS
-#define DISP_BAND_ROWS  4
+#define DISP_BAND_ROWS  8
 #endif
 
 #if DISP_BAND_ROWS > 0

@@ -53,3 +53,4 @@ dist/out.txt
 dist/err.txt
 dist/img2lcd_gui.log
 dist/board_baud.txt
+.probe-src/
