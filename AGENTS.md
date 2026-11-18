@@ -167,3 +167,58 @@ LCD_Clear() 原来用 `uint8_t d[X_MAX_PIXEL*8*2]`（2048 B）的栈数组，
 **验证手段**：写完先读回寄存器确认（CR1/BRR/CR3/GPIOx->MODER 等），
 不要只看代码"应该生效"。本次探针串口完全没数据，就是 `HAL_UART_Init` 那段块没执行，
 读回 CR1 才发现 TE/RE 根本没置位。
+
+## 十、本机可用工具（烧录 / ffmpeg / 编译）
+
+### 10.1 DAPLink 烧录（STM32F103）
+
+- 探针：`free-dap stm32f411blackpill CMSIS-DAP`，Unique ID `3492387F3233`，
+  USB VID:PID `0d28:0204`（就是本项目自己编译的 free-dap 固件）。
+- pyOCD **不在系统 PATH**，装在：`C:\Users\jt\AppData\Local\Temp\pyocd_pkg`（0.46.0）。
+  - 用前先设 `$env:PYTHONPATH="C:\Users\jt\AppData\Local\Temp\pyocd_pkg"`，再 `py -m pyocd ...`；
+  - 该目录在 TEMP 下，**需要 danger-full-access 权限**。在 workspace-write 下 Python 读不到包，
+    会报 `No module named pyocd.__main__`——**不是包坏了，是权限**；
+  - 如果 TEMP 被清理，重装：`py -m pip install --target "$env:TEMP\pyocd_pkg" pyocd`（需联网）。
+
+烧录流程：
+
+```powershell
+# 1) 编译（在 Debug 目录）
+$makeBin="C:\ST\STM32CubeIDE_1.19.0\STM32CubeIDE\plugins\com.st.stm32cube.ide.mcu.externaltools.make.win32_2.2.200.202604021615\tools\bin"
+$env:PATH="$makeBin;$env:PATH"
+Push-Location C:\Users\jt\Desktop\stm\f103\Debug; make -j8 all; Pop-Location
+
+# 2) 转 bin / hex
+$oc="C:\ST\STM32CubeCLT_1.20.0\GNU-tools-for-STM32\bin\arm-none-eabi-objcopy.exe"
+& $oc -O binary Debug\f103.elf Debug\f103.bin
+& $oc -O ihex   Debug\f103.elf Debug\f103.hex
+
+# 3) 烧录（需 danger-full-access）
+$env:PYTHONPATH="C:\Users\jt\AppData\Local\Temp\pyocd_pkg"
+py -m pyocd load -t stm32f103c8 -f 1M Debug\f103.bin
+
+# 4) 校验：读回向量表首字应为 0x20005000
+py -m pyocd commander -t stm32f103c8 -f 1M -c "read32 0x08000000"
+```
+
+常见问题：
+
+- `SWD/JTAG communication failure (No ACK)` / `Target not detected`：**重试一次即可**，
+  多半是板子还在忙上一次烧录，不是坏了。
+- `No module named pyocd.__main__`：先检查是不是没给 danger-full-access。
+- 烧录/验证前先关掉正在运行的 `dist\f103_tool.exe`（它占着串口，会挡住你连板子看效果）。
+
+### 10.2 ffmpeg
+
+- **不在 PATH**，实际可执行文件是 **`D:\FormatFactory\ffmpeg.exe`**（Format Factory 自带，7.1）。
+- `tools\img2lcd_gui.ps1` 的 `Get-Ffmpeg` 查找顺序：PATH → `D:\FormatFactory\ffmpeg.exe`
+  → `C:\ffmpeg\bin\ffmpeg.exe` → `%USERPROFILE%\ffmpeg\bin\ffmpeg.exe`。
+- 直接调用：`& 'D:\FormatFactory\ffmpeg.exe' -i 输入.mp4 ...`
+- 同目录**没有 ffprobe**，要探测媒体信息就用 `ffmpeg -i`。
+
+### 10.3 编译工具链
+
+- make：`C:\ST\STM32CubeIDE_1.19.0\STM32CubeIDE\plugins\com.st.stm32cube.ide.mcu.externaltools.make.win32_2.2.200.202604021615\tools\bin`
+- GCC / objcopy / nm / size：`C:\ST\STM32CubeCLT_1.20.0\GNU-tools-for-STM32\bin`
+- 构建目录 `Debug`，产物 `Debug\f103.elf` / `.bin` / `.hex`；
+  全量重编：删掉 `Debug\**\*.o` 再 `make -j8 all`。
