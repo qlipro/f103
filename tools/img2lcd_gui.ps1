@@ -1135,7 +1135,7 @@ function Start-ContinuousCapture {
                 # 固件收到任何字节都会刷新空闲计时，而 0x00 不会匹配帧头，会被直接忽略。
                 if (((Get-Date) - $tLastSend).TotalSeconds -ge 2) {
                     try {
-                        Send-Bytes -sp $sp -bytes ([byte[]]@(0)) -baudRate $baudRate -NoDrain
+                        Send-Bytes -sp $sp -bytes ([byte[]]@(0)) -baudRate $baudRate -NoDrain -LinkBps $(if ($isUsb) { $linkBps } else { 0 })
                         $tLastSend = Get-Date
                     } catch { }
                 }
@@ -1144,7 +1144,7 @@ function Start-ContinuousCapture {
             }
             try {
                 $tSend0 = Get-Date
-                Send-Bytes -sp $sp -bytes $script:frame -baudRate $baudRate -NoDrain
+                Send-Bytes -sp $sp -bytes $script:frame -baudRate $baudRate -NoDrain -LinkBps $(if ($isUsb) { $linkBps } else { 0 })
                 $sendMs += ((Get-Date) - $tSend0).TotalMilliseconds
             } catch {
                 Log ("连续抓屏发送失败: {0}" -f $_.Exception.Message)
@@ -1636,7 +1636,10 @@ function Send-Bytes {
     #   WriteAsync 自旋 22.1 fps   UI 最大停顿 25.6ms
     #   WriteAsync+Sleep(1) 16.1 fps（粒度害的，不要用）
     #   WriteAsync+Sleep(0) 22.2 fps  UI 最大停顿 30.4ms  <- 采用这个
-    $chunk = 4096
+    # USB 直连（LinkBps>0）：整帧一次 Write。实测每 4KB 一次 WriteAsync 会被
+    # usbser 的完成延迟卡住（19KB 帧只跑到 290 KB/s），而整帧写能让驱动把几十个
+    # 64B 包排进管道（台架实测 440 KB/s）。串口仍按 4096 分块，节奏是原来调好的。
+    $chunk = if ($LinkBps -gt 0) { [Math]::Max(4096, $bytes.Length) } else { 4096 }
     $sw = [System.Diagnostics.Stopwatch]::StartNew()
     # 关键：即使收到停止信号，也必须把这一帧完整发完。
     # 以前在帧中间就 return，板子会停在'这一帧还差 N 个像素'的状态，

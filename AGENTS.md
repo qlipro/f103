@@ -356,3 +356,24 @@ powershell -NoProfile -File tools\usb_frame_test.ps1 -Port COM10 -Frames 30 -Ima
 ```
 
 判读：`overrun 0` 且 `backlog peak ≤ 64` 才叫"链路没问题"；overrun > 0 说明有字节被丢，画面会错位。
+
+### 12.6 性能剖析（2026-11-19 02:15，带 DWT 计数器的固件）
+
+在 `Display_Poll` 的解析循环和 `band_flush` 的等待环里加了 `DWT->CYCCNT` 计数（读 RAM 地址即可，不改协议），抓屏 6 秒实测：
+
+| 指标 | 实测值 | 含义 |
+|---|---|---|
+| 解析循环耗时 | **1.11 µs/字节**（≈0.9 MB/s） | CPU 处理能力，还有 3 倍余量 |
+| 分带 DMA 等待 | **0.2 µs/band，占比 0.0%** | 分带流水不是瓶颈（SPI 18 MHz 远快于解析） |
+| 解析循环占空比 | **约 30%** | 70% 时间在等数据 → **瓶颈在 USB 传输** |
+| 实际链路吞吐 | ~267 KB/s（19 KB/帧 @ 11.4 fps） | 工具每 4 KB 一次 `WriteAsync` 被完成延迟卡住 |
+
+结论：**板和 SPI 都不是瓶颈，"每 4 KB 一次 WriteAsync" 才是**。同一个台架把整帧一次
+写进去能到 440 KB/s（`tools\usb_frame_test.ps1` 就是整帧写）。
+
+对应改动：`Send-Bytes` 在 USB 端口上（`-LinkBps > 0`）把 chunk 设成整帧长度，
+一次写完；串口仍按 4096 分块（串口那套节奏是调好的，不要动）。
+
+计数器地址（这一版固件，换固件要重新用 `arm-none-eabi-nm` 查）：
+`dbg_cyc_loop=0x2000109C`、`dbg_cyc_wait=0x20000D14`、`dbg_bytes=0x200005DC`、`dbg_bands=0x20000D18`。
+读法：`py -m pyocd commander -t stm32f103c8 -f 1M -c "read32 0x2000109C" ...`（**抓屏时也能读，SWD 不占串口**）。
