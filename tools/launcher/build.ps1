@@ -94,6 +94,8 @@ Get-ChildItem -LiteralPath $OutDir | Select-Object Name, Length |
 
 $encDir = Join-Path $root 'tools\enc'
 if (Test-Path -LiteralPath $encDir) {
-    Copy-Item -LiteralPath $encDir -Destination (Join-Path $OutDir 'enc') -Recurse -Force
+    $destEnc = Join-Path $OutDir 'enc'
+    if (Test-Path -LiteralPath $destEnc) { Remove-Item -LiteralPath $destEnc -Recurse -Force }
+    Copy-Item -LiteralPath $encDir -Destination $destEnc -Recurse -Force
     Write-Host ("copied : enc\ (C# sources for dev mode)")
 }
