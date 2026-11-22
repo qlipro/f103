@@ -57,6 +57,11 @@ const char* command_func[] = {
 		"servo>","motor>","aht>","print>","display>",NULL
 };
 
+/* func>servo> 的第三层：两路舵机选一路 */
+const char* command_servo[] = {
+		"servo1","servo2",NULL
+};
+
 const char* command_mode[] = {
 		"on","off",NULL
 };
@@ -85,10 +90,11 @@ const ModeMaskToCommandSet mode_mask_to_cmdset[] = {
     // 两层映射
     {ENCODE_MODE(0, 1) | ENCODE_MODE(1, 1), command_mode},
 	{ENCODE_MODE(0, 1) | ENCODE_MODE(1, 2), command_mode},
-    {ENCODE_MODE(0, 3) | ENCODE_MODE(1, 1), command_mode},
+    {ENCODE_MODE(0, 3) | ENCODE_MODE(1, 1), command_servo},
 	{ENCODE_MODE(0, 3) | ENCODE_MODE(1, 2), command_mode},
 	{ENCODE_MODE(0, 3) | ENCODE_MODE(1, 3), command_aht20},
 	{ENCODE_MODE(0, 3) | ENCODE_MODE(1, 4), command_print},
+    
 
     // 可以继续添加更多映射...
 };

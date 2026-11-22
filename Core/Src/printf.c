@@ -752,6 +752,33 @@ void LCD_Printf(const char *format, ...) {
     LCD_PrintString(buffer);
 }
 
+/* 用 text 替换“当前行”的内容（不增删行、不换行），用于实时读数。
+ * 例如 servo 模式转旋钮时反复刷新同一行角度，不堆历史行。 */
+void LCD_SetCurrentLine(const char *text) {
+    if (!lcd_ctx.font || !text) return;
+
+    char *line = lcd_ctx.history[lcd_ctx.current_page][lcd_ctx.current_line];
+    uint8_t max = lcd_ctx.max_charsperline;
+    uint8_t len = (uint8_t)strlen(text);
+
+    if (len > max) len = max;
+    memcpy(line, text, len);
+    line[len] = '\0';
+    lcd_ctx.current_line_pos = len;
+    LCD_SyncCursor();
+
+    int16_t row = (int16_t)lcd_ctx.current_line - (int16_t)lcd_ctx.history_head;
+    if (row < 0 || row >= (int16_t)lcd_ctx.line_count) {
+        LCD_RefreshDisplay();
+        return;
+    }
+
+    uint8_t y = (uint8_t)(lcd_ctx.start_y + (uint8_t)row * lcd_ctx.font->h);
+    LCD_ClearArea(LEFT_MARGIN, y, lcd_ctx.width, lcd_ctx.font->h, lcd_ctx.bg_color);
+    LCD_ShowStringBG(LEFT_MARGIN, y, line, lcd_ctx.text_color, lcd_ctx.bg_color,
+                     lcd_ctx.font);
+}
+
 void LCD_Pageto(uint16_t page){
 
 	if (!lcd_ctx.font) return;

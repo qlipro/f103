@@ -35,7 +35,8 @@ if (Test-Path -LiteralPath $exe) { Remove-Item -LiteralPath $exe -Force }
 # the exe so the packaged app never needs Add-Type at runtime.
 $encSrcFile  = Join-Path $root 'tools\enc\encoder.cs'
 $encSrcFile2 = Join-Path $root 'tools\enc\adaptive.cs'
-foreach ($f in @($encSrcFile, $encSrcFile2)) {
+$camSrcFile  = Join-Path $root 'tools\enc\cam_decode.cs'
+foreach ($f in @($encSrcFile, $encSrcFile2, $camSrcFile)) {
     if (-not (Test-Path -LiteralPath $f)) { throw "missing $f" }
 }
 
@@ -51,12 +52,16 @@ $encBody  = Get-CsBody -Path $encSrcFile
 Write-Host ("encoder1: {0} lines from enc\encoder.cs" -f $encBody.Count)
 $encBody2 = Get-CsBody -Path $encSrcFile2
 Write-Host ("encoder2: {0} lines from enc\adaptive.cs" -f $encBody2.Count)
+$camBody  = Get-CsBody -Path $camSrcFile
+Write-Host ("camdec  : {0} lines from enc\cam_decode.cs" -f $camBody.Count)
 
 $launcher = Get-Content -LiteralPath $src -Raw -Encoding ASCII
 $combined = $launcher + "`r`n`r`n// ---- LcdFrameEncoder (tools/enc/encoder.cs) ----`r`n" +
             ($encBody -join "`r`n") + "`r`n" +
             "`r`n// ---- LcdAdaptiveEncoder (tools/enc/adaptive.cs) ----`r`n" +
-            ($encBody2 -join "`r`n") + "`r`n"
+            ($encBody2 -join "`r`n") + "`r`n" +
+            "`r`n// ---- LcdCamDecoder (tools/enc/cam_decode.cs) ----`r`n" +
+            ($camBody -join "`r`n") + "`r`n"
 
 $refs = @(
     'System.dll',
@@ -80,6 +85,15 @@ Write-Host ("built  : {0}  ({1:N0} KB)" -f $exe, ((Get-Item -LiteralPath $exe).L
 $tool = Join-Path $root 'tools\img2lcd_gui.ps1'
 Copy-Item -LiteralPath $tool -Destination (Join-Path $OutDir 'img2lcd_gui.ps1') -Force
 Write-Host ("copied : img2lcd_gui.ps1")
+
+# camera source (dot-sourced by img2lcd_gui.ps1 on startup)
+$camSrc = Join-Path $root 'tools\cam_source.ps1'
+if (Test-Path -LiteralPath $camSrc) {
+    Copy-Item -LiteralPath $camSrc -Destination (Join-Path $OutDir 'cam_source.ps1') -Force
+    Write-Host ("copied : cam_source.ps1")
+} else {
+    Write-Host ("WARN   : cam_source.ps1 missing, camera group will not load")
+}
 
 $bars = Join-Path $root 'tools\color_bars.png'
 if (Test-Path -LiteralPath $bars) {

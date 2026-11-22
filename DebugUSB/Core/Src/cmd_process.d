@@ -34,9 +34,9 @@ Core/Src/cmd_process.o: ../Core/Src/cmd_process.c \
  ../Drivers/STM32F1xx_HAL_Driver/Inc/stm32f1xx_hal_pcd_ex.h \
  ../Core/Inc/aht20.h ../Core/Inc/i2c.h ../Core/Inc/encoder.h \
  ../Core/Inc/printf.h ../Core/Inc/LCD.h ../Core/Inc/font.h \
- ../Core/Inc/cursor.h ../Core/Inc/drv8833.h ../Core/Inc/tim.h \
- ../Core/Inc/rtc.h ../Core/Inc/cursor.h ../Core/Inc/usart.h \
- ../Core/Inc/display_mode.h
+ ../Core/Inc/cursor.h ../Core/Inc/drv8833.h ../Core/Inc/servo.h \
+ ../Core/Inc/tim.h ../Core/Inc/rtc.h ../Core/Inc/cursor.h \
+ ../Core/Inc/usart.h ../Core/Inc/display_mode.h
 ../Core/Inc/cmd_process.h:
 ../Core/Inc/main.h:
 ../Drivers/STM32F1xx_HAL_Driver/Inc/stm32f1xx_hal.h:
@@ -79,6 +79,7 @@ Core/Src/cmd_process.o: ../Core/Src/cmd_process.c \
 ../Core/Inc/font.h:
 ../Core/Inc/cursor.h:
 ../Core/Inc/drv8833.h:
+../Core/Inc/servo.h:
 ../Core/Inc/tim.h:
 ../Core/Inc/rtc.h:
 ../Core/Inc/cursor.h:

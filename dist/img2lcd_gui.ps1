@@ -263,7 +263,10 @@ function Get-FrameBytes {
     }
 
     if ($script:useNewEnc -and ('LcdAdaptiveEncoder' -as [type])) {
-        [LcdAdaptiveEncoder]::Dither = [bool]($chkDither -and $chkDither.Checked)
+        # 摄像头那一路会把这个覆盖成 $false：抖动噪点会把 RLE 打散（12 KB -> 20 KB）。
+        $dth = [bool]($chkDither -and $chkDither.Checked)
+        if ($null -ne $script:encDitherOverride) { $dth = [bool]$script:encDitherOverride }
+        [LcdAdaptiveEncoder]::Dither = $dth
         # 逗号包一层：Build 可能返回空数组（画面没变），直接 return 会被展开成 $null
         return ,([LcdAdaptiveEncoder]::Build($raw, $W, $H, $stride, $rGain, $bGain, $levels, $gamma, $bright))
     }
@@ -292,7 +295,11 @@ function New-PreviewBitmap {
 
 $form = New-Object System.Windows.Forms.Form
 $form.Text = 'LCD 图片/动图转换发送  (128x160 RGB565)'
-$form.ClientSize = New-Object System.Drawing.Size(660, 826)
+# 布局全部按 96 DPI 的绝对坐标写死，缩放由下面的 Scale-Controls 统一处理。
+# 如果让 WinForms 再做一次 Font 自动缩放，控件会被二次放大（125% 时内容比窗口高
+# 1/4，底部"屏幕抓取/摄像头"分组被切掉、点不着）——所以这里明确关掉。
+$form.AutoScaleMode = [System.Windows.Forms.AutoScaleMode]::None
+$form.ClientSize = New-Object System.Drawing.Size(660, 940)
 # 布局按 96 DPI 设计；进程是 DPI 感知的，必须让 WinForms 按比例缩放整个布局，
 # 否则在 125% 屏幕上控件按原始像素渲染 -> 文字塞不下（"启用"被截成"后"）。
 
@@ -306,6 +313,13 @@ $form.Add_Shown({
     $sbNow = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
     Log ("窗口按 {0}x{1} 显示；抓屏会临时切 DPI 感知，按物理分辨率抓" -f $sbNow.Width, $sbNow.Height)
     Log ("窗口尺寸: {0}x{1}（AutoScale 后）" -f $form.Width, $form.Height)
+    # 诊断：Show 之后控件的真实位置（用来确认布局有没有被二次缩放）
+    $camB = if ($script:grpCam) { [string]$script:grpCam.Bounds } else { 'n/a' }
+    Log ("  实际布局: client={0} pic={1} shot={2} cam={3}" -f $form.ClientSize, $pic.Bounds, $grpShot.Bounds, $camB)
+    if ($script:grpCam) {
+        $pt = $script:grpCam.PointToScreen((New-Object System.Drawing.Point(0, 0)))
+        Log ("  grpCam 屏幕坐标 {0},{1}；表单 {2}；工作区 {3}" -f $pt.X, $pt.Y, $form.Bounds, [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea)
+    }
     $form.Activate()
     $form.BringToFront()
 })
@@ -360,7 +374,7 @@ $form.TopMost = $true
 $grpColor = New-Object System.Windows.Forms.GroupBox
 $grpColor.Text = '色彩补偿（面板偏冷时）'
 $grpColor.Location = New-Object System.Drawing.Point(14, 494)
-$grpColor.Size = New-Object System.Drawing.Size(266, 324)
+$grpColor.Size = New-Object System.Drawing.Size(266, 312)
 $form.Controls.Add($grpColor)
 
 $chkColor = New-Object System.Windows.Forms.CheckBox
@@ -537,54 +551,55 @@ $btnGainReset.Add_Click({
 $grpShot = New-Object System.Windows.Forms.GroupBox
 $grpShot.Text = '屏幕抓取'
 $grpShot.Location = New-Object System.Drawing.Point(300, 662)
-$grpShot.Size = New-Object System.Drawing.Size(340, 152)
+$grpShot.Size = New-Object System.Drawing.Size(340, 132)
 $form.Controls.Add($grpShot)
 
 $lblRegion = New-Object System.Windows.Forms.Label
 $lblRegion.Text = '区域 x,y,w,h（空=全屏）'
-$lblRegion.Location = New-Object System.Drawing.Point(6, 12)
-$lblRegion.Size = New-Object System.Drawing.Size(320, 18)
+$lblRegion.Location = New-Object System.Drawing.Point(6, 10)
+$lblRegion.Size = New-Object System.Drawing.Size(328, 16)
 $grpShot.Controls.Add($lblRegion)
 
 $txtRegion = New-Object System.Windows.Forms.TextBox
 $txtRegion.Text = ''
 $txtRegion.Location = New-Object System.Drawing.Point(6, 28)
-$txtRegion.Size = New-Object System.Drawing.Size(150, 20)
+$txtRegion.Size = New-Object System.Drawing.Size(150, 24)
 $grpShot.Controls.Add($txtRegion)
 
 $btnGrab = New-Object System.Windows.Forms.Button
 $btnGrab.Text = '发送'
-$btnGrab.Location = New-Object System.Drawing.Point(160, 24)
-$btnGrab.Size = New-Object System.Drawing.Size(64, 22)
+$btnGrab.Location = New-Object System.Drawing.Point(162, 28)
+$btnGrab.Size = New-Object System.Drawing.Size(62, 24)
 $grpShot.Controls.Add($btnGrab)
 
 $btnPickRect = New-Object System.Windows.Forms.Button
 $btnPickRect.Text = '框选截图…'
-$btnPickRect.Location = New-Object System.Drawing.Point(232, 24)
-$btnPickRect.Size = New-Object System.Drawing.Size(100, 22)
+$btnPickRect.Location = New-Object System.Drawing.Point(230, 28)
+$btnPickRect.Size = New-Object System.Drawing.Size(104, 24)
 $grpShot.Controls.Add($btnPickRect)
+
+# 三个选项排在一起，别和上面的输入框/按钮挤在一起
+# 连续抓屏：勾上后点"发送"或"框选截图"，按帧间隔循环抓取该区域并连续推送
+$chkCont = New-Object System.Windows.Forms.CheckBox
+$chkCont.Text = '连续抓屏（按帧间隔循环，停止按钮结束）'
+$chkCont.Location = New-Object System.Drawing.Point(6, 60)
+$chkCont.Size = New-Object System.Drawing.Size(328, 20)
+$grpShot.Controls.Add($chkCont)
 
 # 旧发送方式：不走 C# 后台线程，回到 UI 线程分块写。
 # 用来对比"花屏"是发送时序的问题还是板子本身跟不上。
 $chkLegacy = New-Object System.Windows.Forms.CheckBox
 $chkLegacy.Text = '旧发送（UI 线程分块，遇到花屏可试）'
-$chkLegacy.Location = New-Object System.Drawing.Point(6, 50)
-$chkLegacy.Size = New-Object System.Drawing.Size(326, 18)
+$chkLegacy.Location = New-Object System.Drawing.Point(6, 82)
+$chkLegacy.Size = New-Object System.Drawing.Size(328, 20)
 $chkLegacy.Checked = $true
 $grpShot.Controls.Add($chkLegacy)
-
-# 连续抓屏：勾上后点"发送"或"框选截图"，按帧间隔循环抓取该区域并连续推送
-$chkCont = New-Object System.Windows.Forms.CheckBox
-$chkCont.Text = '连续抓屏（按帧间隔循环，停止按钮结束）'
-$chkCont.Location = New-Object System.Drawing.Point(6, 70)
-$chkCont.Size = New-Object System.Drawing.Size(326, 18)
-$grpShot.Controls.Add($chkCont)
 
 # 抓屏时把本窗口藏起来，避免把自己拍进去
 $chkHideMe = New-Object System.Windows.Forms.CheckBox
 $chkHideMe.Text = '抓屏时隐藏本窗口'
-$chkHideMe.Location = New-Object System.Drawing.Point(6, 118)
-$chkHideMe.Size = New-Object System.Drawing.Size(326, 18)
+$chkHideMe.Location = New-Object System.Drawing.Point(6, 104)
+$chkHideMe.Size = New-Object System.Drawing.Size(328, 20)
 $chkHideMe.Checked = $true
 $grpShot.Controls.Add($chkHideMe)
 
@@ -783,7 +798,7 @@ $form.Controls.Add($progress)
 
 $log = New-Object System.Windows.Forms.TextBox
 $log.Location = New-Object System.Drawing.Point(300, 422)
-$log.Size = New-Object System.Drawing.Size(340, 232)
+$log.Size = New-Object System.Drawing.Size(340, 138)
 $log.Multiline = $true
 $log.ReadOnly = $true
 $log.ScrollBars = 'Vertical'
@@ -1626,7 +1641,7 @@ function Open-Port {
 }
 
 function Send-Bytes {
-    param($sp, [byte[]]$bytes, [int]$baudRate, [switch]$NoDrain, [switch]$Cancellable, [int]$LinkBps = 0)
+    param($sp, [byte[]]$bytes, [int]$baudRate, [switch]$NoDrain, [switch]$Cancellable, [int]$LinkBps = 0, $DrainPort = $null)
 
     # 用重叠 I/O（WriteAsync）发送，等待期间 DoEvents + Sleep(0) 让出时间片。
     # 同步 $sp.Write 会让 UI 线程卡在驱动调用里（实测单次最长 ~45ms），
@@ -1664,9 +1679,16 @@ function Send-Bytes {
         if ($task.IsFaulted) { throw $task.Exception.GetBaseException() }
 
         # 一块正常只要几 ms；超过 60ms 说明驱动/USB 卡了，记下来
+        # （必须在抽摄像头数据之前统计，否则会把"抽数据"的时间算进"写"里）
         if ($sw.ElapsedMilliseconds -ge 60) {
             Log ("slow write: {0} ms for {1} B at offset {2} (frame {3} B)" -f `
                 $sw.ElapsedMilliseconds, $n, $off, $bytes.Length)
+        }
+
+        # 摄像头与显示是同一个 CDC 时（摄像头口 = 显示口），发送这一帧会占满整条
+        # 链路：分块之间把摄像头口的数据抽走，探针才不会因为 CDC 缓冲满而停发。
+        if ($DrainPort -and (Get-Command Receive-CameraPending -ErrorAction SilentlyContinue)) {
+            [void](Receive-CameraPending $DrainPort 4)
         }
         if (-not $form.IsDisposed) {
             $progress.Value = [int](100 * ($off + $n) / $bytes.Length)
@@ -2162,11 +2184,52 @@ if ($SelfTest) {
     return
 }
 
+# ---- 摄像头数据源（OV7670 经探针 CDC，实时预览 + 转发到屏）----
+# 实现在 tools\cam_source.ps1：这里只挂一个 "摄像头" 分组，其余逻辑都在那边，
+# 免得把这个 2000 多行的主脚本再撑大。必须放在 Scale-Controls 之前，
+# 这样新控件跟着一起做 DPI 缩放。
+try {
+    . (Join-Path $script:toolDir 'cam_source.ps1')
+    Add-CameraSource $form
+} catch {
+    Write-Host ('摄像头分组加载失败: ' + $_.Exception.Message)
+}
+
 $uiScale = Get-UiScale
 if ($uiScale -gt 1.001) {
     Log ("界面按 {0:P0} 缩放（{1:N0} DPI）" -f ($uiScale - 1.0), ($uiScale * 96))
 }
 Scale-Controls $form $uiScale
+
+# 高 DPI（本机 125%）下 Scale-Controls 只放大子控件，表单本身还是 660x940，
+# 结果内容比窗口还大：右边被切、底部点不着。这里按所有子控件的实际边界重算
+# 窗口尺寸（宽度贴合内容、高度不超过工作区），内容现在已经排得下，不需要滚动条。
+try {
+    $maxR = 0; $maxB = 0
+    foreach ($c in $form.Controls) {
+        if ($null -eq $c) { continue }
+        if ($c.Right  -gt $maxR) { $maxR = $c.Right }
+        if ($c.Bottom -gt $maxB) { $maxB = $c.Bottom }
+    }
+    $wa = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
+    $cw = [Math]::Min($maxR + 16, $wa.Width - 40)
+    $ch = [Math]::Min($maxB + 16, $wa.Height - 40)
+    if ($cw -lt 400) { $cw = 400 }
+    if ($ch -lt 400) { $ch = 400 }
+    $form.ClientSize = New-Object System.Drawing.Size($cw, $ch)
+    Log ("窗口 {0}x{1}，内容 {2}x{3}" -f $cw, $ch, $maxR, $maxB)
+    # 诊断：布局到底有没有被二次缩放，看这几行就够
+    foreach ($nm in @('grpColor','grpShot')) {
+        $ctl = Get-Variable -Name $nm -Scope 0 -ErrorAction SilentlyContinue
+        if ($ctl -and $ctl.Value) {
+            Log ("  {0}: {1}" -f $nm, $ctl.Value.Bounds)
+        }
+    }
+    if ($script:grpCam) { Log ("  grpCam: {0}" -f $script:grpCam.Bounds) }
+} catch {
+    Write-Host ('窗口尺寸计算失败: ' + $_.Exception.Message)
+}
+
 $form.ShowDialog()
 
 $script:playing = $false

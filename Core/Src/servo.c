@@ -33,7 +33,7 @@ void Servo_Init(void)
     }
 
     oc.OCMode = TIM_OCMODE_PWM1;
-    oc.Pulse = 150;                           /* 1.5ms 中位 */
+    oc.Pulse = 50;                           /* S1 上电 0d = 500us */
     oc.OCPolarity = TIM_OCPOLARITY_HIGH;
     oc.OCFastMode = TIM_OCFAST_DISABLE;
     HAL_TIM_PWM_ConfigChannel(&hservo, &oc, TIM_CHANNEL_3);
@@ -41,10 +41,19 @@ void Servo_Init(void)
 
     HAL_TIM_PWM_Start(&hservo, TIM_CHANNEL_3);
     HAL_TIM_PWM_Start(&hservo, TIM_CHANNEL_4);
+    __HAL_TIM_SET_COMPARE(&hservo, TIM_CHANNEL_4, 150);
 }
 
-void Servo_SetPulseUs(uint16_t us)
+void Servo_SetPulseUs(uint8_t ch, uint16_t us)
 {
+    uint32_t channel;
+
+    if (ch == SERVO_CH2) {
+        channel = TIM_CHANNEL_4;
+    } else {
+        channel = TIM_CHANNEL_3;
+    }
+
     if (us < 500) {
         us = 500;
     }
@@ -53,14 +62,13 @@ void Servo_SetPulseUs(uint16_t us)
     }
     /* 1 tick = 10us，四舍五入 */
     uint16_t ticks = (uint16_t)((us + 5) / 10);
-    __HAL_TIM_SET_COMPARE(&hservo, TIM_CHANNEL_3, ticks);
-    __HAL_TIM_SET_COMPARE(&hservo, TIM_CHANNEL_4, ticks);
+    __HAL_TIM_SET_COMPARE(&hservo, channel, ticks);
 }
 
-void Servo_SetPosition(uint16_t pos)
+void Servo_SetPosition(uint8_t ch, uint16_t pos)
 {
     if (pos > 200) {
         pos = 200;
     }
-    Servo_SetPulseUs((uint16_t)(500 + pos * 10));   /* 500us .. 2500us */
+    Servo_SetPulseUs(ch, (uint16_t)(500 + pos * 10));   /* 500us .. 2500us */
 }

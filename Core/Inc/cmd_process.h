@@ -13,6 +13,7 @@
 
 extern uint8_t motor_tag;
 extern uint8_t servo_tag;
+extern uint8_t servo_sel;   /* 0 = servo1(PB8/CH3)，1 = servo2(PB9/CH4) */
 extern uint8_t time_tag;
 extern uint8_t time_count[3] ;
 extern uint8_t time_count_tag ;

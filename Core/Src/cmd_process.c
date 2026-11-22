@@ -13,6 +13,7 @@
 #include "stdio.h"
 #include "printf.h"
 #include "drv8833.h"
+#include "servo.h"
 #include "tim.h"
 #include "rtc.h"
 #include "cursor.h"
@@ -24,6 +25,7 @@
 
 uint8_t motor_tag = 0;
 uint8_t servo_tag = 0;
+uint8_t servo_sel = 0;      /* 第三层选的舵机：0 = servo1，1 = servo2 */
 uint8_t time_tag = 0;
 static char calchar[30] = {0};
 
@@ -509,8 +511,15 @@ HAL_StatusTypeDef cmd_process(uint32_t mask){
 		motor_tag = 1;
 		return HAL_OK;
 	}else
-	if(mask == 0x113){
+	if(mask == 0x113){             /* 功能 > servo> > servo1 */
 		LCD_Printf(">>");
+		servo_sel = SERVO_CH1;
+		servo_tag = 1;
+		return HAL_OK;
+	}else
+	if(mask == 0x213){             /* 功能 > servo> > servo2 */
+		LCD_Printf(">>");
+		servo_sel = SERVO_CH2;
 		servo_tag = 1;
 		return HAL_OK;
 	}else

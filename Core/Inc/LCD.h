@@ -1,8 +1,8 @@
 /*
  * LCD.h
  *
- *  Created on: Feb 18, 2026
- *      Author: jt
+ * ST7735S 128x160 面板：命令/数据、窗口、清屏、文字、流式窗口接口。
+ * DMA 清屏的双缓冲 lcd_scratch 也借给 display_mode.c 的分带刷新用。
  */
 
 #ifndef INC_LCD_H_
@@ -18,28 +18,28 @@
 //    LCD_ERROR
 //} LCD_State_t;
 
-// LCD.h 涓畾涔塂MA鎿嶄綔绫诲瀷
+// LCD.h 中定义DMA操作类型
 typedef enum {
     DMA_OP_NONE = 0,
-    DMA_OP_CLEAR,      // 娓呭睆
-    DMA_OP_STRING,     // 鏄剧ず瀛楃涓?
-	DMA_OP_STRING_BG,  // 甯﹁儗鏅壊鐨勫瓧绗︿覆
-    DMA_OP_IMAGE,      // 鏄剧ず鍥剧墖
-    DMA_OP_MENU,        // 鑿滃崟缁樺埗
-    DMA_OP_WIFI_LINE        // 鏂板锛歐IFI琛屼紶杈?,閫傞厤wifi.c
+    DMA_OP_CLEAR,      // 清屏
+    DMA_OP_STRING,     // 显示字符串
+	DMA_OP_STRING_BG,  // 带背景色的字符串
+    DMA_OP_IMAGE,      // 显示图片
+    DMA_OP_MENU,        // 菜单绘制
+    DMA_OP_WIFI_LINE        // 新增：WIFI行传输	,适配wifi.c
 } DMA_Operation_t;
 
 
 
 
-extern volatile uint8_t dma_clear_active;  // 姝ｅ湪DMA浼犺緭
+extern volatile uint8_t dma_clear_active;  // 正在DMA传输
 extern volatile DMA_Operation_t dma_current_op;
 extern void (*dma_callback)(void);
 
 //extern LCD_State_t lcd_state;
 //extern uint16_t lcd_clear_color;
 extern volatile uint8_t dma_busy ;
-extern volatile uint8_t dma_clear_active;  // 娓呭睆杩涜涓爣蹇?
+extern volatile uint8_t dma_clear_active;  // 清屏进行中标志
 
 #define RED  	0xF800
 #define GREEN	0x07E0
@@ -47,8 +47,8 @@ extern volatile uint8_t dma_clear_active;  // 娓呭睆杩涜涓爣蹇?
 #define WHITE	0xFFFF
 #define BLACK	0x0000
 #define YELLOW  0xFFE0
-#define GRAY0   0xEF7D   	//鐏拌壊0 3165 00110 001011 00101
-#define GRAY1   0x8410      	//鐏拌壊1      00000 000000 00000
+#define GRAY0   0xEF7D   	//灰色0 3165 00110 001011 00101
+#define GRAY1   0x8410      	//灰色1      00000 000000 00000
 #define GRAY2   0x4208
 #define CYAN    0x07FF
 #define MAGENTA 0xF81F
@@ -59,15 +59,14 @@ extern volatile uint8_t dma_clear_active;  // 娓呭睆杩涜涓爣蹇?
 #define DC_SET1()  HAL_GPIO_WritePin(DC_GPIO_Port, DC_Pin, GPIO_PIN_SET)
 #define DC_SET0()  HAL_GPIO_WritePin(DC_GPIO_Port, DC_Pin, GPIO_PIN_RESET)
 
-//纭欢NSS锛孲PI_NSS_HARD_OUTPUT妯″紡鑷姩鎺у埗CS寮曡剼锛屼笉闇€瑕乬pio妯℃嫙
+//硬件NSS，SPI_NSS_HARD_OUTPUT模式自动控制CS引脚，不需要gpio模拟
 #define CS_SET1()  HAL_GPIO_WritePin(CS_GPIO_Port, CS_Pin, GPIO_PIN_SET)
 #define CS_SET0()  HAL_GPIO_WritePin(CS_GPIO_Port, CS_Pin, GPIO_PIN_RESET)
 
 #define X_MAX_PIXEL	        128
 #define Y_MAX_PIXEL	        160
 
-/* 共享 DMA 暂存区：开机清屏动画和展示模式的分带刷新不会同时运行，
- * 时间上互斥，合并成一块用，省 2 KB RAM。 */
+/* DMA 清屏双缓冲（8 行/块，共 2 块）；展示模式的分带缓冲也借用它。 */
 extern uint8_t lcd_scratch[2][X_MAX_PIXEL * 8 * 2];
 
 void LCD_WriteCmd(uint8_t cmd);
@@ -84,7 +83,7 @@ void LCD_DMA_Continue(void);
 uint8_t LCD_IsDMABusy(void);
 void LCD_WaitForDMA(void);
 void LCD_ClearArea(uint8_t x, uint8_t y, uint8_t w, uint8_t h, uint16_t color);
-/* 鍥惧潡澧為噺鍒锋柊鐢細寮€绐楀彛 鈫?杩炵画娴佸紡鍐?RGB565 澶х鍍忕礌 鈫?缁撴潫 */
+/* 流式窗口：BeginWindow 设窗口并拉低 CS，StreamPixels 可多次写，最后 EndWindow。 */
 void LCD_BeginWindow(uint8_t x0, uint8_t y0, uint8_t x1, uint8_t y1);
 void LCD_StreamPixels(const uint8_t *data, uint16_t bytes);
 void LCD_EndWindow(void);
@@ -96,4 +95,7 @@ void LCD_ShowString(uint8_t x, uint8_t y, const char *str, uint16_t color, const
 void LCD_ShowStringBG(uint8_t x, uint8_t y, const char *str,
                     uint16_t fg_color, uint16_t bg_color,
                     const ASCIIFont *font);
+
+/* 用 text 替换“当前行”的内容（不增删行、不换行），用于实时读数。 */
+void LCD_SetCurrentLine(const char *text);
 #endif /* INC_LCD_H_ */

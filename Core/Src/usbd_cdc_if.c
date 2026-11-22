@@ -11,7 +11,7 @@
 
 static uint8_t UserRxBuffer[APP_RX_DATA_SIZE];
 static uint8_t UserTxBuffer[APP_TX_DATA_SIZE];
-static volatile uint8_t rxPaused = 0;   /* ����ʱ�����عҶ˵� -> ������ NAK ס */
+static volatile uint8_t rxPaused = 0;   /* 环满时不再重挂端点 -> 主机被 NAK 住 */
 static USBD_CDC_LineCodingTypeDef LineCoding =
 {
     115200, /* baud rate    */
@@ -78,6 +78,9 @@ static int8_t CDC_Control_FS(uint8_t cmd, uint8_t *pbuf, uint16_t length)
     return (USBD_OK);
 }
 
+/* CDC OUT 收到一包：直接塞进 display 的 RX 环。
+ * 只有环里剩余空间 >= 64 B（一个满包）才重新挂端点，否则让主机吃 NAK ——
+ * 这是 USB 版不丢字节的流控来源，不要改成无条件 re-arm。 */
 static int8_t CDC_Receive_FS(uint8_t *pbuf, uint32_t *Len)
 {
     (void)Display_UsbRx(pbuf, *Len);
@@ -97,6 +100,8 @@ static int8_t CDC_Receive_FS(uint8_t *pbuf, uint32_t *Len)
     return (USBD_OK);
 }
 
+/* 环腾出空间后重新挂 OUT 端点。main.c 每圈都调用：
+ * 只在 Display_Poll 里调用时，rxPaused=1 期间退出 display 模式就再也挂不上。 */
 void CDC_RxPoll(void)
 {
     if (rxPaused != 0u && Display_UsbRxFree() >= 64u)
@@ -115,6 +120,7 @@ static int8_t CDC_TransmitCplt_FS(uint8_t *pbuf, uint32_t *Len, uint8_t epnum)
     return (USBD_OK);
 }
 
+/* 发一包遥测；上一包还在发就丢弃（遥测允许丢，不能阻塞主循环）。 */
 uint8_t CDC_Transmit_FS(uint8_t *Buf, uint16_t Len)
 {
     USBD_CDC_HandleTypeDef *hcdc = (USBD_CDC_HandleTypeDef *)hUsbDeviceFS.pClassData;
