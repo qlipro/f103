@@ -99,16 +99,18 @@ static uint8_t mode = 0;
 static uint8_t char_index = 0;
 static uint8_t inpmode = 0;
 
-//static uint32_t last_cursor_blink = 0;
-////static uint8_t cursor_visible = 1;
-//static uint8_t cursor_state = 0;  // 0: 不显示, 1: 显示
 
+static char temp_history[256];
+static uint16_t temp_pos = 0;  // 临时缓冲区当前位置
+static uint8_t temp_active = 0;  // 临时缓冲区是否激活
 
 // 预览显示区域的位置（在文本框上方）
 #define PREVIEW_X   90
 #define PREVIEW_Y   25
 #define MODE_X      8
 #define MODE_Y      25
+
+
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -168,9 +170,9 @@ float temperature, humidity; // 温度和湿度变量
  char message_temp[30];	// oled显示温度字符串
  char message_hum[30];		// oled显示湿度字符串
  char message[50];
- AHT20_Init();
+ if(AHT20_Init(&hi2c1)==HAL_OK){;
  LCD_ShowString(8, 14, "AHT20 is ready", RED, &afont8x6);
-
+ }
  HAL_Delay(20);
 
 
@@ -182,7 +184,7 @@ if(MPU6050_Init(&hi2c1) == HAL_OK) {
 	HAL_Delay(100);
 	MPU6050_StartDMARead();
 	} else {
-	while(1);
+//	while(1);
 	}
 
 
@@ -201,199 +203,290 @@ char preview_buf[20];
 sprintf(preview_buf, "[%c]", charset[mode][char_index]);
 LCD_ShowString(PREVIEW_X, PREVIEW_Y, preview_buf, YELLOW, &afont12x8);
 
+uint16_t current_line;
+uint8_t current_pos;
+uint16_t past_line ;
+uint8_t past_pos;
   /* USER CODE END 2 */
 
   /* Infinite loop */
   /* USER CODE BEGIN WHILE */
   while (1)
   {
-	    // ==================== 光标闪烁处理 ====================
-        LCD_CursorBlink();
+//	    //  光标闪烁处理
+//        LCD_CursorBlink();
+//
+//	    // 显示光标位置信息（调试用）
+//
+//	    LCD_GetCursorPos(&current_line, &current_pos);
+//
+//	    char pos_buf[30];
+//	    sprintf(pos_buf, "L:%d P:%d", current_line, current_pos);
+//	    LCD_ShowString(8,35, pos_buf, GREEN, &afont8x6);
+//	    if(current_pos!=past_pos || current_line!=past_line){
+//	    LCD_ClearArea(8, 35, 55, 8, CYAN);
+//	    LCD_ShowString(8,35, pos_buf, GREEN, &afont8x6);
+//	    past_line=current_line;
+//	    past_pos=current_pos;
+//	    }
+//	    // ===== 添加这行：显示当前 inpmode =====
+//	       char mode_buf[20];
+//	       sprintf(mode_buf, "inpmode:%d", inpmode);
+//	       LCD_ShowString(8, 145, mode_buf, RED, &afont8x6);
+//
+//
+//	    // ==================== 1. 读取编码器位置 ====================
+//	    int16_t current_position = (int16_t)__HAL_TIM_GET_COUNTER(&htim1)/2;
+//
+//
+//	    // ==================== 2. 检测编码器旋转 ====================
+//	    if (current_position != last_position) {
+//	        int8_t direction = (current_position > last_position) ? 1 : -1;
+//	        last_position = current_position;
+//	        if(inpmode==0){
+//	        // 更新字符索引
+//	        int len = strlen(charset[mode]);
+//	        char_index = (char_index + len + direction) % len;
+//
+//	        // 清除之前的预览
+//	        LCD_ClearArea(PREVIEW_X, PREVIEW_Y,3*lcd_ctx.font->w, lcd_ctx.font->h, lcd_ctx.bg_color);
+//
+//
+//	        // 显示当前选中的字符预览
+//	        if (mode == 4) {
+//	            // 控制字符模式：显示预览文本
+//	            LCD_ShowString(PREVIEW_X, PREVIEW_Y,
+//	                          ctrl_preview[char_index],
+//	                          RED, &afont12x8);
+//	        } else {
+//	            // 普通字符模式：显示字符
+//	            char preview_str[4] = "[ ]";
+//	            preview_str[1] = charset[mode][char_index];
+//	            LCD_ShowString(PREVIEW_X, PREVIEW_Y, preview_str,
+//	                          YELLOW, &afont12x8);
+//	        }}
+//	        if(inpmode==1){
+//	        	LCD_ClearArea(PREVIEW_X, PREVIEW_Y,3*lcd_ctx.font->w, lcd_ctx.font->h, CYAN);
+//	        }
+//	        if(inpmode==2){
+//
+//
+//	        	LCD_ClearArea(lcd_ctx.cursor_x,
+//	        	                         lcd_ctx.cursor_y + lcd_ctx.font->h - 1,
+//	        	                         lcd_ctx.font->w, 1,
+//	        	                         lcd_ctx.bg_color);
+//	        	// 模式2：移动光标
+//	        	    uint16_t current_line;
+//	        	    uint8_t current_pos;
+//	        	    LCD_GetCursorPos(&current_line, &current_pos);
+//
+////	        	    if(){}
+//
+//	        	    // 保存移动前的光标位置和字符
+//	        	    uint16_t old_line = current_line;
+//	        	    uint8_t old_pos = current_pos;
+//	        	    char old_char = lcd_ctx.history[lcd_ctx.current_page][old_line][old_pos];
+//
+//	        	    // 左右旋转移动光标
+//	        	    if (direction > 0) {
+//	        	        // 右旋：光标右移
+//	        	        if (current_pos < lcd_ctx.max_charsperline) {
+//	        	            current_pos++;
+//	        	        } else {
+//	        	            // 如果到行尾，换到下一行开头
+//	        	            if (current_line < lcd_ctx.history_count - 1) {
+//	        	                current_line++;
+//	        	                current_pos = 0;
+//	        	            }
+//	        	        }
+//	        	    } else {
+//	        	        // 左旋：光标左移
+//	        	        if (current_pos > 0) {
+//	        	            current_pos--;
+//	        	        } else {
+//	        	            // 如果到行首，换到上一行末尾
+//	        	            if (current_line > 0) {
+//	        	                current_line--;
+//	        	                current_pos = strlen(lcd_ctx.history[lcd_ctx.current_page][current_line]);
+//	        	            }else {
+//	        	                // ===== 新增：如果已经是最顶行且是第一列 =====
+//	        	                // 检查是否还有上一行历史记录
+//	        	                if (lcd_ctx.history_head > 0) {
+//	        	                    // history_head 上移一行
+//	        	                    lcd_ctx.history_head--;
+//
+//	        	                    // 当前行不变（还是第一行）
+//	        	                    current_line = 0;
+//
+//	        	                    // 获取新显示的第一行的内容，将光标移到该行末尾
+//	        	                    current_pos = strlen(lcd_ctx.history[lcd_ctx.current_page][lcd_ctx.history_head]);
+//
+//	        	                    // 刷新显示
+//	        	                    LCD_RefreshDisplay();
+//
+////	        	                    // 可选：显示提示信息
+////	        	                    LCD_ClearArea(PREVIEW_X, PREVIEW_Y, 3*lcd_ctx.font->w, lcd_ctx.font->h, CYAN);
+////	        	                    LCD_ShowString(PREVIEW_X, PREVIEW_Y, "Scroll Up", WHITE, &afont12x8);
+//	        	                }
+//	        	            }
+//	        	        }
+//	        	    }
+//
+//
+//
+//	        	    // 更新光标位置
+//	        	    lcd_ctx.current_line = current_line;
+//	        	    lcd_ctx.current_line_pos = current_pos;
+//	        	    LCD_SyncCursor();
+////	        	    LCD_RefreshDisplay();
+//
+//
+//	        }
+//
+//	        // 更新计时器
+//	        last_rotate_time = HAL_GetTick();
+//	        timer_active = 1;  // 启动800ms计时
+//	    }
+//
+//	    // ==================== 3. 检测模式切换按钮 ====================
+//	    // PA10 短按切换模式
+//	    if (HAL_GPIO_ReadPin(GPIOA, GPIO_PIN_10) == GPIO_PIN_RESET) {
+//	        HAL_Delay(20);  // 消抖
+//
+//	        if (HAL_GPIO_ReadPin(GPIOA, GPIO_PIN_10) == GPIO_PIN_RESET) {
+//	            // 等待按钮释放
+//	            uint32_t pressTime = 0;
+//	            int longPressHandled = 0;  // 标记是否已经处理过长按
+//	            uint32_t startTime = HAL_GetTick();  // 记录开始时间
+//	            while (HAL_GPIO_ReadPin(GPIOA, GPIO_PIN_10) == GPIO_PIN_RESET) {
+//	                HAL_Delay(10);
+//	                pressTime = HAL_GetTick() - startTime;
+//
+//					// 检测长按（例如1000ms = 1秒）
+//					if (pressTime >= 1000 && !longPressHandled) {
+//						longPressHandled = 1;
+//
+//						// ===== 长按操作：切换输入模式 =====
+//
+//						 inpmode = (inpmode + 1) % 3;
+//
+//						    // ===== 新增：进入inpmode=2时清空临时缓冲区 =====
+//						    if (inpmode == 2) {
+//						        temp_pos = 0;
+//						        temp_active = 0;
+//						        temp_history[0] = '\0';
+//						    }
+//
+//						// 显示提示信息
+//						LCD_ClearArea(8, 130, 80, 10, lcd_ctx.bg_color);
+//						LCD_ShowString(8, 130, "Input Mode Changed", YELLOW, &afont8x6);
+//
+//					}
+//	            }
+//	            if (!longPressHandled) {
+//
+//	            // === 切换模式 ===
+//	            mode = (mode + 1) % 5;
+//	            char_index = 0;
+//
+//	            // === 更新显示 ===
+//
+//	            // 清除模式显示
+//	            LCD_ClearArea(MODE_X, MODE_Y, 80, 10, lcd_ctx.bg_color);
+//
+//	            // 显示新模式名称
+//	            LCD_ShowString(MODE_X, MODE_Y, mode_names[mode],
+//	                          GREEN, &afont8x6);
+//
+//	            // 清除预览区域
+//	            LCD_ClearArea(PREVIEW_X, PREVIEW_Y, 3*lcd_ctx.font->w, lcd_ctx.font->h, lcd_ctx.bg_color);
+//
+//	            // 显示新模式的第一个字符预览
+//	            if (mode == 4) {
+//	                LCD_ShowString(PREVIEW_X, PREVIEW_Y,
+//	                              ctrl_preview[0], RED, &afont12x8);
+//	            } else {
+//	                char preview_str[4] = "[ ]";
+//	                preview_str[1] = charset[mode][0];
+//	                LCD_ShowString(PREVIEW_X, PREVIEW_Y, preview_str,
+//	                              YELLOW, &afont12x8);
+//	            }
+//
+//	            // 重置计时器
+//	            last_rotate_time = HAL_GetTick();
+////	            timer_active = 1;
+//	            }
+//	        }
+//	    }
+//
+//	    // ==================== 4. 800ms超时检测 ====================
+//	    // 如果旋转后800ms没有操作，自动输出当前字符
+//	    if (timer_active && (HAL_GetTick() - last_rotate_time > 800)) {
+//	    	if (inpmode == 0){
+//				if (mode == 4) {
+//					// 控制字符模式：执行控制功能
+//					char ctrl_ch = charset[4][char_index];
+//
+//					// 执行控制字符
+//					LCD_Printf("%c", ctrl_ch);
+//
+////					//切换模式至正常输入
+////					mode = 0;
+////					// 更新预览
+////					LCD_ClearArea(PREVIEW_X, PREVIEW_Y,3*lcd_ctx.font->w, lcd_ctx.font->h, lcd_ctx.bg_color);
+////					char preview_str[4] = "[ ]";
+////					preview_str[1] = charset[mode][0];
+////					LCD_ShowString(PREVIEW_X, PREVIEW_Y, preview_str,
+////								  YELLOW, &afont12x8);
+//				} else {
+//					// 普通字符模式：输出当前字符
+//					char ch = charset[mode][char_index];
+//					LCD_Printf("%c", ch);
+//
+//
+//				}
+//	    	}
+//	    	if (inpmode == 1){
+//	    		LCD_ShowString(8, 120, "wait", YELLOW, &afont8x6);
+//
+//
+//	    	}
+//	        timer_active = 0;  // 停止计时
+//
+//
+//	    }
 
-	    // 显示光标位置信息（调试用）
-	    uint16_t current_line;
-	    uint8_t current_pos;
-	    LCD_GetCursorPos(&current_line, &current_pos);
-	    char pos_buf[30];
-	    sprintf(pos_buf, "L:%d P:%d", current_line, current_pos);
-	    LCD_ShowString(8,35, pos_buf, GREEN, &afont8x6);
-	    // ===== 添加这行：显示当前 inpmode =====
-	       char mode_buf[20];
-	       sprintf(mode_buf, "inpmode:%d", inpmode);
-	       LCD_ShowString(8, 145, mode_buf, RED, &afont8x6);
 
 
-	    // ==================== 1. 读取编码器位置 ====================
-	    int16_t current_position = (int16_t)__HAL_TIM_GET_COUNTER(&htim1);
 
-	    // ==================== 2. 检测编码器旋转 ====================
-	    if (current_position != last_position) {
-	        int8_t direction = (current_position > last_position) ? 1 : -1;
-	        last_position = current_position;
-	        if(inpmode==0){
-	        // 更新字符索引
-	        int len = strlen(charset[mode]);
-	        char_index = (char_index + len + direction) % len;
-
-	        // 清除之前的预览
-	        LCD_ClearArea(PREVIEW_X, PREVIEW_Y,3*lcd_ctx.font->w, lcd_ctx.font->h, lcd_ctx.bg_color);
-
-
-	        // 显示当前选中的字符预览
-	        if (mode == 4) {
-	            // 控制字符模式：显示预览文本
-	            LCD_ShowString(PREVIEW_X, PREVIEW_Y,
-	                          ctrl_preview[char_index],
-	                          RED, &afont12x8);
-	        } else {
-	            // 普通字符模式：显示字符
-	            char preview_str[4] = "[ ]";
-	            preview_str[1] = charset[mode][char_index];
-	            LCD_ShowString(PREVIEW_X, PREVIEW_Y, preview_str,
-	                          YELLOW, &afont12x8);
-	        }}
-	        if(inpmode==1){
-	        	LCD_ClearArea(PREVIEW_X, PREVIEW_Y,3*lcd_ctx.font->w, lcd_ctx.font->h, CYAN);
-	        }
-	        if(inpmode==2){
-
-	        }
-
-	        // 更新计时器
-	        last_rotate_time = HAL_GetTick();
-	        timer_active = 1;  // 启动800ms计时
-	    }
-
-	    // ==================== 3. 检测模式切换按钮 ====================
-	    // PA10 短按切换模式
-	    if (HAL_GPIO_ReadPin(GPIOA, GPIO_PIN_10) == GPIO_PIN_RESET) {
-	        HAL_Delay(20);  // 消抖
-
-	        if (HAL_GPIO_ReadPin(GPIOA, GPIO_PIN_10) == GPIO_PIN_RESET) {
-	            // 等待按钮释放
-	            uint32_t pressTime = 0;
-	            int longPressHandled = 0;  // 标记是否已经处理过长按
-	            uint32_t startTime = HAL_GetTick();  // 记录开始时间
-	            while (HAL_GPIO_ReadPin(GPIOA, GPIO_PIN_10) == GPIO_PIN_RESET) {
-	                HAL_Delay(10);
-	                pressTime = HAL_GetTick() - startTime;
-
-					// 检测长按（例如1000ms = 1秒）
-					if (pressTime >= 1000 && !longPressHandled) {
-						longPressHandled = 1;
-
-						// ===== 长按操作：切换输入模式 =====
-
-						 inpmode = (inpmode + 1) % 3;
-
-						// 显示提示信息
-						LCD_ClearArea(8, 130, 80, 10, lcd_ctx.bg_color);
-						LCD_ShowString(8, 130, "Input Mode Changed", YELLOW, &afont8x6);
-
-					}
-	            }
-	            if (!longPressHandled) {
-
-	            // === 切换模式 ===
-	            mode = (mode + 1) % 5;
-	            char_index = 0;
-
-	            // === 更新显示 ===
-
-	            // 清除模式显示
-	            LCD_ClearArea(MODE_X, MODE_Y, 80, 10, lcd_ctx.bg_color);
-
-	            // 显示新模式名称
-	            LCD_ShowString(MODE_X, MODE_Y, mode_names[mode],
-	                          GREEN, &afont8x6);
-
-	            // 清除预览区域
-	            LCD_ClearArea(PREVIEW_X, PREVIEW_Y, 3*lcd_ctx.font->w, lcd_ctx.font->h, lcd_ctx.bg_color);
-
-	            // 显示新模式的第一个字符预览
-	            if (mode == 4) {
-	                LCD_ShowString(PREVIEW_X, PREVIEW_Y,
-	                              ctrl_preview[0], RED, &afont12x8);
-	            } else {
-	                char preview_str[4] = "[ ]";
-	                preview_str[1] = charset[mode][0];
-	                LCD_ShowString(PREVIEW_X, PREVIEW_Y, preview_str,
-	                              YELLOW, &afont12x8);
-	            }
-
-	            // 重置计时器
-	            last_rotate_time = HAL_GetTick();
-//	            timer_active = 1;
-	            }
-	        }
-	    }
-
-	    // ==================== 4. 800ms超时检测 ====================
-	    // 如果旋转后800ms没有操作，自动输出当前字符
-	    if (timer_active && (HAL_GetTick() - last_rotate_time > 800)) {
-	    	if (inpmode == 0){
-				if (mode == 4) {
-					// 控制字符模式：执行控制功能
-					char ctrl_ch = charset[4][char_index];
-
-					// 执行控制字符
-					LCD_Printf("%c", ctrl_ch);
-
-					//切换模式至正常输入
-					mode = 0;
-					// 更新预览
-					LCD_ClearArea(PREVIEW_X, PREVIEW_Y,3*lcd_ctx.font->w, lcd_ctx.font->h, lcd_ctx.bg_color);
-					char preview_str[4] = "[ ]";
-					preview_str[1] = charset[mode][0];
-					LCD_ShowString(PREVIEW_X, PREVIEW_Y, preview_str,
-								  YELLOW, &afont12x8);
-				} else {
-					// 普通字符模式：输出当前字符
-					char ch = charset[mode][char_index];
-					LCD_Printf("%c", ch);
-
-
-				}
-	    	}
-	    	if (inpmode == 1){
-	    		LCD_ShowString(8, 120, "wait", YELLOW, &afont8x6);
-
-
-	    	}
-	        timer_active = 0;  // 停止计时
-
-
-	    }
-
-
-////读取温湿度
+//读取温湿度
 //	  	  AHT20_Read(&temperature, &humidity);
 //	  	  // 打印温湿度
 //	  	  sprintf(message_uart, "t: %.1f , h: %.1f ", temperature, humidity);
 //	  	  sprintf(message_temp, "T %.1f ", temperature);
 //	  	  sprintf(message_hum, "H %.1f ", humidity);
 
-//for(uint16_t i=0x0000;i<0x001F;i++){
-//LCD_Clear_DMA(i);
-//}LCD_WaitForDMA();
+for(uint16_t i=0x0000;i<0x001F;i++){
+LCD_Clear_DMA(i);
+}LCD_WaitForDMA();
 
 //LCD_ShowString(8, 20, message_temp, WHITE,BLACK, &afont12x8);
 //LCD_ShowString(64, 20, message_hum, WHITE,BLACK, &afont12x8);
 //LCD_ShowStringBG_DMA(32,52,"AHT20",BLACK,CYAN,&afont12x8);
 //LCD_WaitForDMA();
-//
-//
-//for(uint16_t i=0x0000;i<0x07E0;i+=0x01<<6){
-//LCD_Clear_DMA(i);
-//}LCD_WaitForDMA();
+
+
+for(uint16_t i=0x0000;i<0x07E0;i+=0x01<<6){
+LCD_Clear_DMA(i);
+}LCD_WaitForDMA();
 
 //LCD_ShowString(8, 20, message_temp, WHITE,BLACK, &afont12x8);
 //LCD_ShowString(64, 20, message_hum, WHITE,BLACK, &afont12x8);
 //LCD_ShowString(32,52,"AHT20",BLACK,CYAN,&afont12x8);
 
-//for(uint16_t i=0x0000;i<0xF800;i+=0x01<<11){
-//LCD_Clear_DMA(i);
-//}LCD_WaitForDMA();
+for(uint16_t i=0x0000;i<0xF800;i+=0x01<<11){
+LCD_Clear_DMA(i);
+}LCD_WaitForDMA();
 
 //LCD_ShowStringBG_DMA(8, 20, message_temp, WHITE,BLACK, &afont12x8);
 //LCD_ShowStringBG_DMA(64, 20, message_hum, WHITE,BLACK, &afont12x8);
@@ -405,7 +498,7 @@ LCD_ShowString(PREVIEW_X, PREVIEW_Y, preview_buf, YELLOW, &afont12x8);
 //		  angle1 = MPU6050_GetAngle1();
 //		  angle2 = MPU6050_GetAngle2();
 //	  }
-
+//
 //	  // 按需更新显示（比如50ms一次）
 //	  if(HAL_GetTick() - last_display1 >= 50) {
 ////	    	  HAL_UART_Transmit(&huart2, (uint8_t*)display_buf, strlen(display_buf), 100);
@@ -419,10 +512,10 @@ LCD_ShowString(PREVIEW_X, PREVIEW_Y, preview_buf, YELLOW, &afont12x8);
 //		      sprintf(message, "cnt:%d", debug_counter);
 ////		      LCD_ShowString(32, 65, "          ", GREEN, BLACK, &afont12x8);
 //
-//		      LCD_ShowString(32, 65, message, GREEN, BLACK, &afont12x8);
+//		      LCD_ShowStringBG(32, 65, message, GREEN, BLACK, &afont12x8);
 //		  sprintf(message,"a, %.3f",angle1);
-//		  LCD_ShowString(32,80,message,BLACK,CYAN,&afont12x8);
-//		  LCD_ShowString(32,40,"a",BLACK,CYAN,&afont12x8);
+//		  LCD_ShowStringBG(32,80,message,BLACK,CYAN,&afont12x8);
+//		  LCD_ShowStringBG(32,40,"a",BLACK,CYAN,&afont12x8);
 ////		  MPU6050_SetServoAngleAuto(servo1, angle1);
 //
 //		  last_display1 = HAL_GetTick();

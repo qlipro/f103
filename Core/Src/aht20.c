@@ -3,20 +3,28 @@
 #define AHT20_ADDRESS 0x70
 
 uint8_t readBuffer[6] = {0};
+static I2C_HandleTypeDef *aht20_hi2c = NULL;
 
 /**
  * @brief  初始化AHT20
  */
-void AHT20_Init()
+HAL_StatusTypeDef AHT20_Init(I2C_HandleTypeDef *i2c)
 {
+  aht20_hi2c = i2c;
+
+  if (HAL_I2C_IsDeviceReady(i2c, AHT20_ADDRESS, 2, 100) != HAL_OK)
+    {
+      return HAL_ERROR;  // 设备没响应，直接返回错误
+    }
   uint8_t readBuffer;
   HAL_Delay(40);
-  HAL_I2C_Master_Receive(&hi2c1, AHT20_ADDRESS, &readBuffer, 1, HAL_MAX_DELAY);
+  HAL_I2C_Master_Receive(aht20_hi2c, AHT20_ADDRESS, &readBuffer, 1, HAL_MAX_DELAY);
   if ((readBuffer & 0x08) == 0x00)
   {
     uint8_t sendBuffer[3] = {0xBE, 0x08, 0x00};
-    HAL_I2C_Master_Transmit(&hi2c1, AHT20_ADDRESS, sendBuffer, 3, HAL_MAX_DELAY);
+    HAL_I2C_Master_Transmit(aht20_hi2c, AHT20_ADDRESS, sendBuffer, 3, HAL_MAX_DELAY);
   }
+  return HAL_OK;
 }
 
 /**
@@ -29,9 +37,9 @@ void AHT20_Read(float *Temperature, float *Humidity)
   uint8_t sendBuffer[3] = {0xAC, 0x33, 0x00};
   uint8_t readBuffer[6] = {0};
 
-  HAL_I2C_Master_Transmit(&hi2c1, AHT20_ADDRESS, sendBuffer, 3, HAL_MAX_DELAY);
+  HAL_I2C_Master_Transmit(aht20_hi2c, AHT20_ADDRESS, sendBuffer, 3, HAL_MAX_DELAY);
   HAL_Delay(75);
-  HAL_I2C_Master_Receive(&hi2c1, AHT20_ADDRESS, readBuffer, 6, HAL_MAX_DELAY);
+  HAL_I2C_Master_Receive(aht20_hi2c, AHT20_ADDRESS, readBuffer, 6, HAL_MAX_DELAY);
 
   if ((readBuffer[0] & 0x80) == 0x00)
   {

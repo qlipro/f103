@@ -273,7 +273,7 @@ void LCD_Clear(uint16_t color){
 void LCD_Clear_DMA(uint16_t color){
 	// 如果上一次DMA清屏还在进行，等待完成
 	while(dma_clear_active) {
-		HAL_Delay(1);  // 短暂延时，避免死循环
+//		HAL_Delay(1);  // 短暂延时，避免死循环
 
 
 
@@ -353,75 +353,6 @@ void LCD_WaitForDMA(void) {
 }
 
 
-//void LCD_Clear_NonBlocking(uint16_t color) {
-//    if(lcd_state != LCD_IDLE) return;  // 忙
-//
-//    set_window(0, 0, X_MAX_PIXEL-1, Y_MAX_PIXEL-1);
-//    DC_SET1();
-//
-//    uint8_t high = color >> 8;
-//    uint8_t low = color & 0xFF;
-//    for(uint16_t i=0; i<sizeof(lcd_buffer); i+=2) {
-//        lcd_buffer[i] = high;
-//        lcd_buffer[i+1] = low;
-//    }
-//
-//    lcd_clear_color = color;
-//    lcd_current_line = 0;
-//    lcd_state = LCD_CLEARING;
-//    lcd_line_start_time = HAL_GetTick();
-//
-//    CS_SET0();  // 片选使能
-//}
-//
-//void LCD_Process(void) {
-//    if(lcd_state != LCD_CLEARING) return;
-//
-//    // 检查行超时
-//    if(HAL_GetTick() - lcd_line_start_time > 500) {
-//        lcd_state = LCD_ERROR;
-//        CS_SET1();
-//        return;
-//    }
-//
-//    // 检查SPI是否空闲
-//    if(HAL_SPI_GetState(&hspi2) != HAL_SPI_STATE_READY) {
-//        return;  // SPI忙，等待
-//    }
-//
-//    // 发送当前行
-//    if(HAL_SPI_Transmit(&hspi2, lcd_buffer, sizeof(lcd_buffer), 0) == HAL_OK) {
-//        lcd_current_line++;
-//        lcd_line_start_time = HAL_GetTick();
-//
-//        if(lcd_current_line >= Y_MAX_PIXEL/8) {
-//            // 完成
-//            CS_SET1();
-//            lcd_state = LCD_IDLE;
-//        }
-//    } else {
-//        // 立即返回错误，但由SPI状态机处理
-//    }
-//}
-//
-//uint8_t LCD_IsBusy(void) {
-//    return (lcd_state != LCD_IDLE);
-//}
-//
-//void LCD_Reset(void) {
-//    CS_SET1();
-//    lcd_state = LCD_IDLE;
-//    lcd_current_line = 0;
-//
-//    // 复位SPI
-//    HAL_SPI_DeInit(&hspi2);
-//    HAL_Delay(10);
-//    HAL_SPI_Init(&hspi2);
-//
-//    // 重新初始化LCD
-//    LCD_Init();
-//}
-// 在LCD.c文件开头添加以下定义（在现有定义之后）
 
 void LCD_ShowString_DMA(uint8_t x, uint8_t y, const char *str,
                         uint16_t color, const ASCIIFont *font

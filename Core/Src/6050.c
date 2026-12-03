@@ -44,6 +44,11 @@ HAL_StatusTypeDef MPU6050_Init(I2C_HandleTypeDef *i2c)
     uint8_t retry = 0;
     mpu6050_hi2c = i2c;
 
+    if (HAL_I2C_IsDeviceReady(i2c, MPU6050_ADDR << 1, 2, 100) != HAL_OK)
+      {
+        return HAL_ERROR;  // 设备没响应，直接返回错误
+      }
+
 //    // 多次尝试读取WHO_AM_I
 //	for(retry = 0; retry < 5; retry++) {
 //	   MPU6050_ReadReg(0x75, &who_am_i);

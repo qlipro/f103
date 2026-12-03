@@ -5,7 +5,7 @@
 #include "main.h"
 
 // 初始化AHT20
-void AHT20_Init();
+HAL_StatusTypeDef AHT20_Init(I2C_HandleTypeDef *i2c);
 
 // 获取温度和湿度
 void AHT20_Read(float *Temperature, float *Humidity);
